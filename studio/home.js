@@ -473,6 +473,7 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     const blocked = (x, z, y, self) => buildings.some((b) => b !== self && b.top > y && b.fp.some((p) => inPoly(x, z, p)))
     let frontWall = null // the home's wall on the street, for the door
     let homeWins = []
+    const homeWalls = {} // the home's outside walls (not on the plot line), by index
     for (const b of kept) {
         const isHome = b === home
         const wallPos = [], roofPos = [], flatPos = [], wins = [], outer = []
@@ -566,6 +567,21 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
         lift.add(g)
     }
 
+    // a window place on one of the home's walls, at uc along it, on floor f (null if it doesn't fit)
+    function placeOn(wi, f, uc) {
+        const W = homeWalls[wi]
+        if (!W) return null
+        const h = f === 0 ? 150 : 135, w = 105
+        const vc = f * W.fh + (f === 0 ? 75 : 80) + h / 2
+        const corners = [[uc - w / 2 - 10, vc - h / 2 - 10], [uc + w / 2 + 10, vc - h / 2 - 10], [uc + w / 2 + 10, vc + h / 2 + 10], [uc - w / 2 - 10, vc + h / 2 + 10], [uc, vc]]
+        // the wall may come in strips in the same plane: together they're the wall
+        const same = Object.values(homeWalls).filter((V) => V.pk === W.pk)
+        if (!corners.every(([a, c]) => same.some((V) => inRing(a, c, V.o2)))) return null
+        const c = new THREE.Vector3().addScaledVector(W.u, uc).addScaledVector(W.nh, W.d0 + 2)
+        c.y = vc
+        const m = { f, uc, ring: W.ring, c, u: W.u, nh: W.nh, d0: W.d0, w, h }
+        return { m, w: [w, h, 8, basis(c, W.u, new THREE.Vector3(0, 1, 0), W.nh), m] }
+    }
     // windows on one wall: rows per floor, evenly spaced, where they fit the wall
     function wallWindows(b, ring, out, isHome, wi = 0) {
         const n = newell(ring)
@@ -579,10 +595,16 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
         if (width < 160) return
         const d0 = ring[0].x * nh.x + ring[0].z * nh.z // the wall's plane
         const fh = floorH(b)
-        const floors = Math.max(1, Math.min(30, Math.floor((ub[3] - 40) / fh)))
+        // the floors the wall reaches (a top floor counts once most of its height is there)
+        const floors = Math.max(1, Math.min(30, Math.floor((ub[3] + 60) / fh)))
         const pitch = 210
         const nWin = Math.max(1, Math.floor((width - 80) / pitch))
         const start = ub[0] + (width - (nWin - 1) * pitch) / 2
+        if (isHome) {
+            // strips of wall in one plane (within a few cm) share a key: together they're one wall
+            const twin = Object.values(homeWalls).find((V) => V.nh.dot(nh) > 0.998 && Math.abs(V.d0 - d0) < 12)
+            homeWalls[wi] = { wi, ring, nh, u, d0, o2, fh, floors, pk: twin ? twin.pk : "w" + wi }
+        }
         const front = isHome && frontFacing(nh)
         if (front && (!frontWall || width > frontWall.width)) frontWall = { ring, nh, u, d0, ub, width, fh }
         for (let f = 0; f < floors; f++) {
@@ -698,6 +720,11 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     // middle; what you set (opts.openings: { id: "window" | "door" | "none" }) wins
     const UP = new THREE.Vector3(0, 1, 0)
     const openings = homeWins.map((w) => ({ w, m: w[4], id: w[4].id, f: w[4].f, type: "window" }))
+    // openings you added yourself (opts.extraOpenings: [{ wall, f, uc, type }]): anywhere on a wall
+    for (const e of o.extraOpenings || []) {
+        const pl = placeOn(e.wall, e.f, e.uc)
+        if (pl) openings.push({ w: pl.w, m: pl.m, id: "x:" + e.wall + ":" + e.f + ":" + Math.round(e.uc), f: e.f, type: e.type || "window", extra: true })
+    }
     let freeDoor = null
     if (frontWall) {
         const { ub, ring } = frontWall
@@ -739,7 +766,8 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
         const dc = c.clone()
         dc.y = 110
         const dr = basis(dc, m.u, UP, m.nh).premultiply(LIFTW).multiply(new THREE.Matrix4().makeScale(110, 230, 8))
-        return { id: op.id, type: op.type, f: op.f, center: c.clone().add(new THREE.Vector3(0, BASE + 10, 0)).toArray(), win: win.toArray(), door: dr.toArray() }
+        const wk = homeWalls[op.extra ? +op.id.split(":")[1] : +op.id.split(":")[0]]
+        return { id: op.id, type: op.type, f: op.f, extra: !!op.extra, pk: wk ? wk.pk : null, wall: op.extra ? +op.id.split(":")[1] : null, uc: m.uc, center: c.clone().add(new THREE.Vector3(0, BASE + 10, 0)).toArray(), win: win.toArray(), door: dr.toArray() }
     })
 
     // ---- the Sett, its pole and the car: where asked, else the best spot in front of the home
@@ -964,6 +992,21 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
             return checkPlace(sb.x, sb.z, r)
         },
         // the height of the ground's top at a point, in the scene (for markings on it)
+        // the home wall under a point in the scene: { wall, f, uc, ok, box } (ok: a window fits there)
+        wallAt: (p) => {
+            const y = p.y - BASE - 10
+            for (const W of Object.values(homeWalls)) {
+                if (Math.abs(p.x * W.nh.x + p.z * W.nh.z - W.d0) > 25) continue
+                const uc = p.x * W.u.x + p.z * W.u.z
+                if (!inRing(uc, y, W.o2)) continue
+                const f = Math.max(0, Math.min(W.floors - 1, Math.floor(y / W.fh)))
+                const ucs = Math.round(uc / 5) * 5
+                const pl = placeOn(W.wi, f, ucs)
+                const box = pl ? basis(pl.m.c.clone().addScaledVector(W.nh, 4), W.u, new THREE.Vector3(0, 1, 0), W.nh).premultiply(new THREE.Matrix4().makeTranslation(0, BASE + 10, 0)).multiply(new THREE.Matrix4().makeScale(115, pl.m.h + 10, 8)).toArray() : null
+                return { wall: W.wi, pk: W.pk, f, uc: ucs, ok: !!pl, box }
+            }
+            return null
+        },
         groundY: (x, z) => {
             const k = kindAt(x, z)
             return BASE + 10 + (k && KIND[k] ? KIND[k].top - 10 : 0)
