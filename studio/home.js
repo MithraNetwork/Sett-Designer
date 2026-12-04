@@ -475,7 +475,7 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     let homeWins = []
     for (const b of kept) {
         const isHome = b === home
-        const wallPos = [], roofPos = [], flatPos = [], wins = []
+        const wallPos = [], roofPos = [], flatPos = [], wins = [], outer = []
         const roofs = [] // the home's roof faces, for the panels
         if (b.parts.length) {
             for (const gm of b.parts) {
@@ -495,10 +495,43 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
                             if (isHome) roofs.push({ rings, n, slope: st.b3_hellingshoek ?? THREE.MathUtils.radToDeg(Math.acos(Math.min(1, n.y))), azimuth: st.b3_azimut })
                         } else {
                             triangulate(rings, wallPos)
-                            if (type === "WallSurface" && st?.on_footprint_edge !== false) wallWindows(b, rings[0], wins, isHome)
+                            if (type === "WallSurface" && st?.on_footprint_edge !== false) outer.push(rings[0])
                         }
                     })
                 })
+            }
+            // windows, but not in a wall on the plot line: one with a neighbour against it, or one
+            // in the same plane as such a wall (a row house's extension along the boundary,
+            // with the neighbour's garden beside it). The free end of an end house keeps them
+            const party = []
+            const planeOf = (ring) => {
+                const n = newell(ring)
+                const nh = new THREE.Vector3(n.x, 0, n.z)
+                if (Math.abs(n.y) > 0.25 || nh.lengthSq() < 1e-6) return null
+                nh.normalize()
+                return { nh, d: ring[0].x * nh.x + ring[0].z * nh.z }
+            }
+            for (const ring of outer) {
+                const pl = planeOf(ring)
+                if (!pl) continue
+                // along the wall, a metre up: is there a neighbour right outside?
+                const u = new THREE.Vector3(pl.nh.z, 0, -pl.nh.x)
+                const us = ring.map((p) => p.x * u.x + p.z * u.z)
+                const u0 = Math.min(...us), u1 = Math.max(...us)
+                let hits = 0, n = 0
+                for (let t = 0.1; t <= 0.91; t += 0.2) {
+                    const uu = u0 + (u1 - u0) * t
+                    const x = u.x * uu + pl.nh.x * (pl.d + 60), z = u.z * uu + pl.nh.z * (pl.d + 60)
+                    n++
+                    if (blocked(x, z, 100, b)) hits++
+                }
+                if (hits && hits / n >= 0.4) party.push(pl)
+            }
+            for (const ring of outer) {
+                const pl = planeOf(ring)
+                const skip = pl && party.some((q) => q.nh.dot(pl.nh) > 0.94 && Math.abs(q.d - pl.d) < 150)
+                if (skip) continue
+                wallWindows(b, ring, wins, isHome)
             }
         } else {
             // a block from its footprint
