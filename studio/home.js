@@ -171,14 +171,14 @@ function centroid(ring) {
     if (Math.abs(a) < 1e-9) return ring[0]
     return [cx / (3 * a), cz / (3 * a)]
 }
-// Sutherland–Hodgman against the square [−h, h]²
-function clipSquare(ring, h) {
+// Sutherland–Hodgman against a box [x0, x1] × [z0, z1]
+function clipBox(ring, x0, z0, x1, z1) {
     let pts = ring
     const edges = [
-        (p) => p[0] >= -h, (p) => p[0] <= h, (p) => p[1] >= -h, (p) => p[1] <= h,
+        (p) => p[0] >= x0, (p) => p[0] <= x1, (p) => p[1] >= z0, (p) => p[1] <= z1,
     ]
     const cut = [
-        (a, b) => lerpAt(a, b, 0, -h), (a, b) => lerpAt(a, b, 0, h), (a, b) => lerpAt(a, b, 1, -h), (a, b) => lerpAt(a, b, 1, h),
+        (a, b) => lerpAt(a, b, 0, x0), (a, b) => lerpAt(a, b, 0, x1), (a, b) => lerpAt(a, b, 1, z0), (a, b) => lerpAt(a, b, 1, z1),
     ]
     for (let e = 0; e < 4 && pts.length; e++) {
         const inside = edges[e], out = []
@@ -446,38 +446,14 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     const M = 900
     const inside = (b) => b === home || (o.neighbours && b.fp.every((p) => p.box[0] > -H - M && p.box[2] < H + M && p.box[1] > -H - M && p.box[3] < H + M) && b.fp.some((p) => { const [x, z] = centroid(p.outer); return Math.abs(x) < H && Math.abs(z) < H }))
     const kept = buildings.filter(inside)
+    // where a building is left out (the neighbours off, or past the edge), its plot is garden
+    for (const b of buildings) if (!kept.includes(b)) for (const p of b.fp) groundT.push({ kind: "yard", outer: p.outer, holes: [], box: p.box })
 
     onStep("Scène bouwen…")
     const root = new THREE.Group()
     root.name = "sett-home"
     // the diorama stands a little above the hero's own ground, so its edge shows as a tile
     root.position.y = BASE
-
-    // ---- the base and the ground pieces, clipped to the square
-    root.add(slab({ w: 2 * H, d: 2 * H, depth: BASE + 2, radius: 1, bevel: 0, y: -2, top: "#DCDCE1", side: "#BFC0C7", sideName: "groundSide" }))
-    const byKind = {}
-    for (const g of groundT) {
-        if (g.box[2] < -H || g.box[0] > H || g.box[3] < -H || g.box[1] > H) continue
-        const outer = clean(clipSquare(g.outer, H))
-        if (outer.length < 3 || Math.abs(ringArea(outer)) < 400) continue
-        const s = new THREE.Shape(outer.map(([x, z]) => new THREE.Vector2(x, z)))
-        for (const h of g.holes) {
-            const hc = clean(clipSquare(h, H))
-            if (hc.length >= 3 && Math.abs(ringArea(hc)) > 100) s.holes.push(new THREE.Path(hc.map(([x, z]) => new THREE.Vector2(x, z))))
-        }
-        ;(byKind[g.kind] = byKind[g.kind] || []).push(s)
-    }
-    for (const [k, shapes] of Object.entries(byKind)) {
-        const K = KIND[k]
-        const depth = K.top + 2 // down to the base
-        const geo = new THREE.ExtrudeGeometry(shapes, { depth, bevelEnabled: false, curveSegments: 1 })
-        geo.rotateX(Math.PI / 2)
-        const m = new THREE.Mesh(geo, [mat(K.color, { name: K.name }), mat(shade(K.color, -0.06), { name: K.name })])
-        m.position.y = K.top
-        m.receiveShadow = true
-        m.name = "ground_" + k
-        root.add(m)
-    }
 
     // ---- everything that stands on the ground: a step up from the street, at the kerb's height
     const lift = new THREE.Group()
@@ -494,7 +470,7 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
         return n ? Math.max(250, Math.min(380, eave / n)) : 280
     }
     // a window spot is blocked if a neighbour stands right outside it
-    const blocked = (x, z, y, self) => kept.some((b) => b !== self && b.top > y && b.fp.some((p) => inPoly(x, z, p)))
+    const blocked = (x, z, y, self) => buildings.some((b) => b !== self && b.top > y && b.fp.some((p) => inPoly(x, z, p)))
     let frontWall = null // the home's wall on the street, for the door
     let homeWins = []
     for (const b of kept) {
@@ -752,6 +728,47 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
         lift.add(originDot(bat, "energy_flow"))
     }
 
+    // ---- the base and the ground pieces, clipped to the square
+    // the Sett's pit: the ground is open over the unit, as on the particulieren hero, so you look
+    // into it (and its lid doesn't fight the lawn)
+    const pit = settAt ? pitRect(settAt, settRot) : null
+    root.add(slab({ w: 2 * H, d: 2 * H, depth: BASE + 2, radius: 1, bevel: 0, y: -2, top: "#DCDCE1", side: "#BFC0C7", sideName: "groundSide", holes: pit ? [{ x0: pit[0], z0: pit[1], x1: pit[2], z1: pit[3] }] : [] }))
+    const byKind = {}
+    const shapeOf = (outerRing, holeRings, box) => {
+        const outer = clean(clipBox(outerRing, ...box))
+        if (outer.length < 3 || Math.abs(ringArea(outer)) < 400) return null
+        const sh = new THREE.Shape(outer.map(([x, z]) => new THREE.Vector2(x, z)))
+        for (const h of holeRings) {
+            const hc = clean(clipBox(h, ...box))
+            if (hc.length >= 3 && Math.abs(ringArea(hc)) > 100) sh.holes.push(new THREE.Path(hc.map(([x, z]) => new THREE.Vector2(x, z))))
+        }
+        return sh
+    }
+    for (const g of groundT) {
+        if (g.box[2] < -H || g.box[0] > H || g.box[3] < -H || g.box[1] > H) continue
+        // the square, or (over the pit) the square minus the pit, as four strips around it
+        const touches = pit && !(g.box[2] < pit[0] || g.box[0] > pit[2] || g.box[3] < pit[1] || g.box[1] > pit[3])
+        const regions = !touches
+            ? [[-H, -H, H, H]]
+            : [[-H, -H, pit[0], H], [pit[2], -H, H, H], [pit[0], -H, pit[2], pit[1]], [pit[0], pit[3], pit[2], H]].map((r) => [Math.max(-H, r[0]), Math.max(-H, r[1]), Math.min(H, r[2]), Math.min(H, r[3])])
+        for (const r of regions) {
+            if (r[0] >= r[2] || r[1] >= r[3]) continue
+            const sh = shapeOf(g.outer, g.holes, r)
+            if (sh) (byKind[g.kind] = byKind[g.kind] || []).push(sh)
+        }
+    }
+    for (const [k, shapes] of Object.entries(byKind)) {
+        const K = KIND[k]
+        const depth = K.top + 2 // down to the base
+        const geo = new THREE.ExtrudeGeometry(shapes, { depth, bevelEnabled: false, curveSegments: 1 })
+        geo.rotateX(Math.PI / 2)
+        const m = new THREE.Mesh(geo, [mat(K.color, { name: K.name }), mat(shade(K.color, -0.06), { name: K.name })])
+        m.position.y = K.top
+        m.receiveShadow = true
+        m.name = "ground_" + k
+        root.add(m)
+    }
+
     // ---- the placing grid: 1 m cells around the home, wherever the Sett may stand, and the
     // cell the Sett is on marked in green
     if (o.grid) {
@@ -840,6 +857,11 @@ export const cellCentre = (v) => cellEdge(v) + CELL / 2
 const BASE = 45
 function dedupe(pts) {
     return pts.filter((p, i) => i === 0 || p.distanceTo(pts[i - 1]) > 1)
+}
+function pitRect(at, rot) {
+    const b = P.settBox, c = P.settCenter, pad = 2
+    const pts = [[b.min.x - c.x - pad, b.min.z - c.z - pad], [b.max.x - c.x + pad, b.max.z - c.z + pad]].map(([x, z]) => new THREE.Vector3(x, 0, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), (rot * Math.PI) / 2))
+    return [Math.min(pts[0].x, pts[1].x) + at.x, Math.min(pts[0].z, pts[1].z) + at.z, Math.max(pts[0].x, pts[1].x) + at.x, Math.max(pts[0].z, pts[1].z) + at.z]
 }
 function polys(geom) {
     if (!geom) return []
