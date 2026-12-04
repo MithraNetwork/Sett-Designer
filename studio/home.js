@@ -7,7 +7,7 @@
 // The home gets windows, a door and solar panels on its best roof; the Sett, its pole and the
 // car (as on the particulieren hero) go in front of it, with the energy lines of the homepage.
 // Units are centimetres, like the rest of the studio; the street side faces the camera (−z).
-import { THREE, C, P, homeSet, tree, slab, energyLine, originDot, cableCenterline, chargeCable, filletPath, named, mat, shade, rng, v, roleMaterial, GRADE } from "./core.js"
+import { THREE, C, P, homeSet, tree, bush, slab, energyLine, originDot, cableCenterline, chargeCable, filletPath, named, mat, shade, rng, v, roleMaterial, GRADE } from "./core.js"
 import { homeSett } from "./heroes.js"
 import { mergeGeometries } from "https://esm.sh/three@0.185.1/examples/jsm/utils/BufferGeometryUtils.js"
 
@@ -284,10 +284,10 @@ const LOOK = {
     flatRoof: named("flatRoof", "#CDCFD5"),
     windows: roleMaterial("windows"),
     door: named("door", C.door),
-    // the neighbours: a step lighter, so the home stands out
-    nWalls: named("neighbourWalls", "#E8E9EC"),
-    nRoof: named("neighbourRoof", "#CBCED4"),
-    nFlat: named("neighbourFlatRoof", "#DADCE0"),
+    // the neighbours: a few steps darker, so the home (clay white) stands out
+    nWalls: named("neighbourWalls", "#9EA2AC"),
+    nRoof: named("neighbourRoof", "#838894"),
+    nFlat: named("neighbourFlatRoof", "#8F94A0"),
     panels: roleMaterial("solarPanels"),
 }
 
@@ -856,6 +856,7 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     }
 
     // ---- trees: the BGT's, kept clear of the home, the Sett and the car
+    const planted = []
     if (o.trees) {
         const r = rng(Math.round(X0 + Y0))
         const clear = new THREE.Box3()
@@ -868,7 +869,52 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
             t.name = "tree_" + i
             t.position.set(x, -1, z)
             lift.add(t)
+            planted.push([x, z])
         })
+    }
+
+    // ---- without the neighbours: always some trees and shrubs in the gardens and the green
+    // around the home, clear of the home, the Sett and the car, the street and each other
+    if (!o.neighbours) {
+        const r = rng(Math.round(X0 * 7 + Y0 * 3))
+        const free = new THREE.Box3()
+        if (settAt) free.setFromCenterAndSize(settAt.clone(), new THREE.Vector3(1500, 10, 1500))
+        const reach = 1900
+        const bx0 = Math.max(-H + 200, homeBox.min.x - reach), bx1 = Math.min(H - 200, homeBox.max.x + reach)
+        const bz0 = Math.max(-H + 200, homeBox.min.z - reach), bz1 = Math.min(H - 200, homeBox.max.z + reach)
+        const greenAt = (x, z) => {
+            const k = kindAt(x, z)
+            return k === "yard" || k === "green"
+        }
+        const roomAt = (x, z, gap, clearHome) => {
+            if (!greenAt(x, z)) return false
+            if (!free.isEmpty() && free.containsPoint(new THREE.Vector3(x, 5, z))) return false
+            if (kept.some((b) => b.fp.some((p) => inPoly(x, z, p) || ringDist(x, z, p.outer) < clearHome))) return false
+            return planted.every(([px, pz]) => Math.hypot(px - x, pz - z) > gap)
+        }
+        let trees = 0, shrubs = 0
+        for (let i = 0; i < 900 && (trees < (o.trees ? 7 : 0) || shrubs < 16); i++) {
+            const x = bx0 + r() * (bx1 - bx0), z = bz0 + r() * (bz1 - bz0)
+            if (o.trees && trees < 7 && roomAt(x, z, 520, 260) && greenAt(x + 120, z) && greenAt(x - 120, z) && greenAt(x, z + 120) && greenAt(x, z - 120)) {
+                const t = tree(r, 0.9 + r() * 0.35)
+                t.name = "tree_g" + trees++
+                t.position.set(x, -1, z)
+                lift.add(t)
+                planted.push([x, z])
+            } else if (shrubs < 16 && roomAt(x, z, 160, 90)) {
+                // a few bushes together, a little border
+                const n = 2 + Math.floor(r() * 3), ang = r() * Math.PI
+                for (let k = 0; k < n; k++) {
+                    const bx = x + Math.cos(ang) * k * 62, bz = z + Math.sin(ang) * k * 62
+                    if (!greenAt(bx, bz)) break
+                    const bsh = bush(r, 1.1 + r() * 0.4)
+                    bsh.position.set(bx, -1, bz)
+                    lift.add(bsh)
+                }
+                planted.push([x, z])
+                shrubs++
+            }
+        }
     }
 
     // ---- framing: the home and the Sett, with some room
