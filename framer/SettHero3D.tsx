@@ -181,6 +181,9 @@ interface Props {
     skyHorizon?: string
     skyMid?: string
     glowColor?: string
+    // free camera: drag to orbit, right-drag (or shift) to pan, scroll to zoom. For the studio's
+    // "Jouw huis"; off on the site (the controls are only loaded when it's on)
+    orbit?: boolean
     style?: React.CSSProperties
 }
 
@@ -427,6 +430,9 @@ export default function SettHero3D(props: Props) {
         // ---------------------------------------------------------------- scene
         let root: THREE.Object3D | null = null
         const focus = new THREE.Box3()
+        // orbit mode: the controls, and the whole scene (its shadow has to cover all of it)
+        let controls: any = null
+        const all = new THREE.Box3()
         const sway: { obj: THREE.Object3D; phase: number; amp: number }[] = []
         const batteries: THREE.MeshStandardMaterial[] = []
         new GLTFLoader().load(
@@ -523,10 +529,36 @@ export default function SettHero3D(props: Props) {
                     fctx.fillRect(Math.floor(Math.min(a[0], c[0])), Math.floor(Math.min(a[1], c[1])), Math.ceil(Math.abs(c[0] - a[0])) + 1, Math.ceil(Math.abs(c[1] - a[1])) + 1)
                 })
                 fadeTex.needsUpdate = true
+                if (props.orbit) all.setFromObject(r)
                 restyle()
                 frame()
                 placeLights()
                 setReady(true)
+                if (props.orbit)
+                    import("https://esm.sh/three@0.185.1/examples/jsm/controls/OrbitControls.js").then(({ OrbitControls }: any) => {
+                        if (cancelled) return
+                        // start where the framing put the camera, then hand it over
+                        camera.position.copy(target).addScaledVector(camDir(baseAz, baseEl), dist)
+                        camera.lookAt(target)
+                        const c = new OrbitControls(camera, canvas)
+                        c.target.copy(target)
+                        c.enableDamping = true
+                        c.dampingFactor = 0.08
+                        c.screenSpacePanning = false // pan along the ground
+                        c.zoomToCursor = true
+                        c.maxPolarAngle = THREE.MathUtils.degToRad(86) // not under the ground
+                        c.minDistance = 250
+                        c.zoomSpeed = 0.6
+                        c.panSpeed = 0.8
+                        c.maxDistance = Math.max(dist * 4, all.getSize(new THREE.Vector3()).length() * 2.5)
+                        c.listenToKeyEvents(window) // arrow keys pan
+                        canvas.style.touchAction = "none"
+                        canvas.style.cursor = "grab"
+                        canvas.addEventListener("pointerdown", () => (canvas.style.cursor = "grabbing"))
+                        canvas.addEventListener("pointerup", () => (canvas.style.cursor = "grab"))
+                        c.update()
+                        controls = c
+                    })
             },
             undefined,
             (err: any) => console.error("SettHero3D: could not load the scene", err)
@@ -549,6 +581,10 @@ export default function SettHero3D(props: Props) {
             const aspect = w / h
             camera.aspect = aspect
             camera.updateProjectionMatrix()
+            if (controls) {
+                needs = true // the viewer steers the camera
+                return
+            }
             baseAz = L.vibe.camera.az + L.turn
             baseEl = Math.max(3, L.vibe.camera.el + L.tilt)
             const portrait = aspect < 1
@@ -598,13 +634,16 @@ export default function SettHero3D(props: Props) {
             needs = true
         }
         function placeLights() {
-            const size = focus.getSize(new THREE.Vector3()).length()
+            // in orbit mode the sun lights (and shades) the whole scene, not just the framed part
+            const box = props.orbit && !all.isEmpty() ? all : focus
+            const size = box.getSize(new THREE.Vector3()).length()
+            const c = box === focus ? target : box.getCenter(new THREE.Vector3())
             const V = liveRef.current.vibe
-            const at = (azOff: number, el: number) => camDir(baseAz + azOff, el).multiplyScalar(size * 1.4).add(target)
+            const at = (azOff: number, el: number) => camDir(baseAz + azOff, el).multiplyScalar(size * 1.4).add(c)
             key.position.copy(at(V.key[2], V.key[3]))
-            key.target.position.copy(target)
+            key.target.position.copy(c)
             rim.position.copy(at(V.rim[2], V.rim[3]))
-            rim.target.position.copy(target)
+            rim.target.position.copy(c)
             const sc = key.shadow.camera as THREE.OrthographicCamera
             const half = size * 0.9
             sc.left = sc.bottom = -half
@@ -646,20 +685,26 @@ export default function SettHero3D(props: Props) {
             raf = requestAnimationFrame(tick)
             if (!onScreen || document.hidden || !root) return
             const now = performance.now()
-            // 30 fps is plenty for motion this slow
-            if (now - last < 32) return
+            // 30 fps is plenty for motion this slow (a steered camera gets every frame)
+            if (now - last < (controls ? 0 : 32)) return
             last = now
             const L = liveRef.current
             const t = (now - t0) / 1000
             const amp = L.motion && !reduced ? L.motionAmount : 0
             lean.x += (lean.tx - lean.x) * 0.05
             lean.y += (lean.ty - lean.y) * 0.05
-            const az = baseAz + amp * (Math.sin((t / 18) * Math.PI * 2) * 2.6 + lean.x * 2.2)
-            const el = baseEl + amp * (Math.sin((t / 26) * Math.PI * 2) * 0.7 - lean.y * 1.1)
-            camera.position.copy(target).addScaledVector(camDir(az, el), dist)
-            camera.lookAt(target)
-            view.position.copy(camera.position)
-            view.target.position.copy(target)
+            if (controls) {
+                controls.update()
+                view.position.copy(camera.position)
+                view.target.position.copy(controls.target)
+            } else {
+                const az = baseAz + amp * (Math.sin((t / 18) * Math.PI * 2) * 2.6 + lean.x * 2.2)
+                const el = baseEl + amp * (Math.sin((t / 26) * Math.PI * 2) * 0.7 - lean.y * 1.1)
+                camera.position.copy(target).addScaledVector(camDir(az, el), dist)
+                camera.lookAt(target)
+                view.position.copy(camera.position)
+                view.target.position.copy(target)
+            }
             energy.forEach((m) => (m.uniforms.uTime.value = amp ? t % PULSE_LOOP : 0))
             const ping = amp ? (t % 1.6) / 1.6 : 0.35
             rings.forEach((r) => {
@@ -703,6 +748,7 @@ export default function SettHero3D(props: Props) {
             ro.disconnect()
             io.disconnect()
             window.removeEventListener("pointermove", onMove)
+            if (controls) controls.dispose()
             fadeTex.dispose()
             gl.release(scene, grainScene)
             apiRef.current = null

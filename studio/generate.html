@@ -21,10 +21,12 @@
   h3{ margin:20px 4px 8px; font:600 10.5px "Geist Mono", ui-monospace, monospace; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
   h3:first-child{ margin-top:0; }
   .center{ position:relative; overflow:hidden; display:grid; place-items:center; background:radial-gradient(60% 60% at 50% 40%, #171b24, #0c0e13); }
-  .stage{ position:absolute; left:50%; top:calc(50% - 14px); transform-origin:center; box-shadow:0 20px 80px rgba(0,0,0,.55); background:#0f131b; }
-  .scene{ position:absolute; inset:0; cursor:grab; touch-action:none; }
-  .scene.panning{ cursor:grabbing; }
-  .hint{ position:absolute; left:16px; bottom:12px; color:var(--muted); font-size:12px; }
+  .stage{ position:absolute; inset:0; background:#0f131b; }
+  .scene{ position:absolute; inset:0; }
+  .hint{ position:absolute; left:50%; bottom:16px; transform:translateX(-50%); display:flex; gap:18px; padding:8px 16px; border-radius:999px; background:rgba(6,12,26,.72); backdrop-filter:blur(8px); color:#C9D0E0; font-size:12px; pointer-events:none; white-space:nowrap; }
+  .hint b{ color:#fff; font-weight:600; }
+  .hint[hidden]{ display:none; }
+  @media (max-width:1300px){ .hint span:last-child{ display:none; } }
   /* the empty stage and the busy one */
   .placeholder{ position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); padding:40px; }
   .placeholder b{ display:block; font:700 44px/1.05 Outfit, sans-serif; color:#F4F6FB; letter-spacing:-.02em; margin-bottom:14px; }
@@ -104,19 +106,10 @@
       <div class="placeholder" id="placeholder"><div><b>Jouw huis als Sett-scène</b><span>Typ links een adres en klik op Genereer.</span></div></div>
       <div class="busy" id="busy"><div><i></i><span id="busyText">Bezig…</span></div></div>
     </div>
-    <div class="hint">Sleep de scène om te verschuiven</div>
+    <div class="hint" id="hint" hidden><span><b>Slepen</b> draaien</span><span><b>Rechts slepen</b> of <b>shift</b> schuiven</span><span><b>Scrollen</b> zoomen</span><span><b>Pijltjes</b> schuiven</span></div>
   </main>
   <aside class="right">
-    <h3>Beeld</h3>
-    <div class="row"><label>Formaat</label>
-      <select id="format">
-        <option value="1920x1080">16:9 · 3840×2160</option>
-        <option value="1440x1080">4:3 · 2880×2160</option>
-        <option value="1080x1080">1:1 · 2160×2160</option>
-        <option value="1080x1350">4:5 · 2160×2700</option>
-        <option value="1080x1920">9:16 · 2160×3840</option>
-      </select>
-    </div>
+    <h3>Sfeer</h3>
     <div class="row"><label>Licht</label>
       <select id="vibe">
         <option value="zonnig">Zonnig</option>
@@ -127,14 +120,14 @@
         <option value="groeneNacht">Groene nacht</option>
       </select>
     </div>
-    <div class="row"><label>Zoom</label><input id="zoom" type="range" min="0.5" max="2.2" step="0.05"><output id="zoomV"></output></div>
-    <div class="row"><label>Draai</label><input id="turn" type="range" min="-60" max="60" step="1"><output id="turnV"></output></div>
-    <div class="row"><label>Hoogte</label><input id="tilt" type="range" min="-12" max="40" step="1"><output id="tiltV"></output></div>
-    <label class="check"><input id="motion" type="checkbox"> Beweging (camera en stroom)</label>
-    <div class="btns"><button class="b" id="resetView">Beeld herstellen</button></div>
+    <label class="check"><input id="motion" type="checkbox" checked> Stromende energie en wuivende bomen</label>
+
+    <h3>Camera</h3>
+    <p class="note" style="margin-top:0">Je bestuurt de camera zelf in de scène: slepen om te draaien, rechts slepen of shift + slepen om te schuiven, scrollen om te zoomen (naar de muis toe).</p>
+    <div class="btns"><button class="b" id="resetView">Camera terug naar het huis</button></div>
 
     <h3>Exporteren</h3>
-    <button class="b main" id="png" disabled>Download PNG</button>
+    <button class="b main" id="png" disabled>Download PNG van dit beeld</button>
     <button class="b wide" id="glb" disabled>Download 3D-scène (GLB)</button>
     <div class="status" id="exportStatus"></div>
     <p class="note">De GLB past in de hero-component van de site (SettHero3D), net als de scènes van de pagina-hero's.</p>
@@ -151,12 +144,11 @@ const SCALE = 2
 const $ = (id) => document.getElementById(id)
 const stage = $("stage"), scene = $("scene"), status = $("status")
 const KEY = "sett-studio:home"
-const VIEW0 = { format: "1920x1080", vibe: "zonnig", zoom: 1, turn: 0, tilt: 0, motion: false, panX: 0, panY: 0 }
+const VIEW0 = { vibe: "zonnig", motion: true }
 const SKY = { blauwUur: ["#060C1A", "#1F0748"], zonnig: ["#4A99F1", "#FCF0D7"] }
 let st = { ...VIEW0 }, picked = null, modelUrl = null, glbBlob = null, version = 0, info = null
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}").view || {}) } catch {}
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ view: st, address: picked })) } catch {} }
-const size = () => st.format.split("x").map(Number)
 
 // ---------------------------------------------------------------- the Sett model, once
 const modelReady = core.loadModel("/")
@@ -269,77 +261,36 @@ function showFacts(i) {
 }
 
 // ---------------------------------------------------------------- the stage
-const fit = () => {
-  const [W, H] = size()
-  stage.style.width = W + "px"
-  stage.style.height = H + "px"
-  const box = $("center").getBoundingClientRect()
-  stage.style.transform = "translate(-50%, -50%) scale(" + Math.min((box.width - 48) / W, (box.height - 72) / H) + ")"
-}
-addEventListener("resize", fit)
 const root = createRoot(scene)
 function render() {
   if (!modelUrl) return
   const sky = SKY[st.vibe]
   root.render(React.createElement(SettHero3D, {
-    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center",
-    zoom: st.zoom, turn: st.turn, tilt: st.tilt, panX: st.panX, panY: st.panY,
-    motion: st.motion, motionAmount: 1, grain: 0.15, scrim: 0, bottomFade: 0.3, fadeColor: "#060C1A",
+    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center", orbit: true,
+    motion: st.motion, motionAmount: 1, grain: 0.15, scrim: 0, bottomFade: 0, fadeColor: "#060C1A",
     skyTop: sky ? sky[0] : undefined, skyHorizon: sky ? sky[1] : undefined, flowColor: "#8DFF66", solarColor: "#FFB92B",
     pixelRatio: SCALE, preserve: true,
   }))
 }
 
-// ---------------------------------------------------------------- the view
-const ui = { format: $("format"), vibe: $("vibe"), zoom: $("zoom"), turn: $("turn"), tilt: $("tilt"), motion: $("motion") }
-const showValues = () => {
-  $("zoomV").textContent = (+st.zoom).toFixed(2)
-  $("turnV").textContent = st.turn + "°"
-  $("tiltV").textContent = st.tilt + "°"
-}
+// ---------------------------------------------------------------- the mood
+const ui = { vibe: $("vibe"), motion: $("motion") }
 const syncUI = () => {
-  for (const [k, el] of Object.entries(ui)) el.type === "checkbox" ? (el.checked = st[k]) : (el.value = st[k])
-  showValues()
+  ui.vibe.value = st.vibe
+  ui.motion.checked = st.motion
 }
 for (const [k, el] of Object.entries(ui)) {
   el.addEventListener("input", () => {
-    st[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value
+    st[k] = el.type === "checkbox" ? el.checked : el.value
     persist()
-    showValues()
-    if (k === "format") fit()
     render()
   })
 }
+// the camera back to where it started: the scene again, freshly framed
 $("resetView").addEventListener("click", () => {
-  Object.assign(st, { zoom: 1, turn: 0, tilt: 0, panX: 0, panY: 0 })
-  persist()
-  syncUI()
-  render()
-})
-scene.addEventListener("pointerdown", (e) => {
   if (!modelUrl) return
-  const [W, H] = size()
-  const k = stage.getBoundingClientRect().width / W
-  const sx = e.clientX, sy = e.clientY, p0 = { x: st.panX, y: st.panY }
-  let queued = false
-  scene.classList.add("panning")
-  scene.setPointerCapture(e.pointerId)
-  const move = (m) => {
-    st.panX = p0.x + (m.clientX - sx) / k / W
-    st.panY = p0.y + (m.clientY - sy) / k / H
-    if (!queued) {
-      queued = true
-      requestAnimationFrame(() => ((queued = false), render()))
-    }
-  }
-  const up = () => {
-    scene.classList.remove("panning")
-    scene.removeEventListener("pointermove", move)
-    scene.removeEventListener("pointerup", up)
-    persist()
-  }
-  scene.addEventListener("pointermove", move)
-  scene.addEventListener("pointerup", up)
+  version++
+  render()
 })
 
 // ready to save once the scene shows
@@ -348,6 +299,7 @@ setInterval(() => {
   const ready = !!gl && gl.parentElement.style.opacity === "1"
   $("png").disabled = !ready
   $("glb").disabled = !glbBlob
+  $("hint").hidden = !ready
   window.__homeReady = ready
 }, 300)
 
@@ -399,10 +351,9 @@ $("png").addEventListener("click", () => {
   const box = scene.firstElementChild
   const gl = box && box.querySelector("canvas")
   if (!gl || gl.parentElement.style.opacity !== "1") return ($("exportStatus").textContent = "de scène laadt nog, even wachten…")
-  const [W, H] = size()
   const out = document.createElement("canvas")
-  out.width = W * SCALE
-  out.height = H * SCALE
+  out.width = gl.width
+  out.height = gl.height
   const ctx = out.getContext("2d")
   drawBackground(ctx, box, out.width, out.height)
   ctx.drawImage(gl, 0, 0, out.width, out.height)
@@ -421,7 +372,6 @@ $("glb").addEventListener("click", () => {
 
 // ---------------------------------------------------------------- start
 syncUI()
-fit()
 // ?adres=… generates straight away; else the last address is filled in
 const fromUrl = new URLSearchParams(location.search).get("adres")
 let last = null
