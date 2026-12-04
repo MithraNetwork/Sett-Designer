@@ -29,7 +29,7 @@ function focus(g, box) {
 // the heroes keep the Sett's inside in the live homepage scene's colours (its
 // Framer settings), so the page heroes and the homepage show the same unit
 export const HOME_SETT = { settBin: "#95A3C2", battery: "#25CF77", batteryBlocks: "#2544CF", inverter: "#95A3C2", cooling: "#525252" }
-function homeSett(g) {
+export function homeSett(g) {
     const made = new Map()
     g.traverse((o) => {
         if (!o.isMesh) return

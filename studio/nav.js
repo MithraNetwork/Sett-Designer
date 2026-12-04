@@ -1,11 +1,12 @@
 // The Sett Designer's navigation bar, the same on every page: the logo (to the start page),
-// the three parts with the current one marked, and a link to sett.nl on the right.
+// the parts with the current one marked, and a link to sett.nl on the right.
 // A page includes it with <script type="module" src="./nav.js"></script> and gets a
 // <nav class="sd-nav"> as the first element of its body, 56 px high (--sd-nav).
 const PARTS = [
   { href: "./slide.html", label: "Slides", match: /\/slide\.html$/ },
   { href: "./box.html", label: "Sett-box", match: /\/box\.html$/ },
   { href: "./assets.html", label: "Assets", match: /\/assets\.html$/ },
+  { href: "./generate.html", label: "Jouw huis", match: /\/generate\.html$/ },
 ]
 const CSS = `
 :root{ --sd-nav:56px; }

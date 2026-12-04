@@ -1,0 +1,796 @@
+// Your own home as a Sett scene: an address in, a diorama out, in the look of the page heroes.
+//
+// Everything comes from open Dutch data, fetched straight from the browser (all three allow it):
+// - PDOK Locatieserver: the address (as you type) → its point (RD New, EPSG:28992)
+// - 3DBAG: every building around it as a 3D model with its real roof (LoD 2.2, CityJSON)
+// - BGT (PDOK OGC API): the ground around it: roads, pavements, gardens, green, water, trees
+// The home gets windows, a door and solar panels on its best roof; the Sett, its pole and the
+// car (as on the particulieren hero) go in front of it, with the energy lines of the homepage.
+// Units are centimetres, like the rest of the studio; the street side faces the camera (−z).
+import { THREE, C, P, homeSet, tree, slab, energyLine, originDot, cableCenterline, chargeCable, filletPath, named, mat, shade, rng, v, roleMaterial, GRADE } from "./core.js"
+import { homeSett } from "./heroes.js"
+import { mergeGeometries } from "https://esm.sh/three@0.185.1/examples/jsm/utils/BufferGeometryUtils.js"
+
+const LOCATIE = "https://api.pdok.nl/bzk/locatieserver/search/v3_1/suggest" // made for typing: half words match
+const BAG3D = "https://api.3dbag.nl/collections/pand/items"
+const BGT = "https://api.pdok.nl/lv/bgt/ogc/v1/collections/"
+const RD = "http://www.opengis.net/def/crs/EPSG/0/28992"
+
+// ---------------------------------------------------------------- the address
+// suggestions while typing: the addresses that match, each with its point
+export async function findAddress(q, rows = 6) {
+    if (!q || q.trim().length < 3) return []
+    const u = LOCATIE + "?q=" + encodeURIComponent(q) + "&fq=type:adres&rows=" + rows + "&fl=id,weergavenaam,centroide_rd"
+    const d = await getJSON(u)
+    return (d.response?.docs || []).map((x) => {
+        const m = /POINT\(([\d.]+) ([\d.]+)\)/.exec(x.centroide_rd || "")
+        return { id: x.id, name: x.weergavenaam, x: m ? +m[1] : null, y: m ? +m[2] : null }
+    }).filter((a) => a.x != null)
+}
+
+async function getJSON(u, tries = 2) {
+    for (let i = 0; ; i++) {
+        try {
+            const r = await fetch(u)
+            if (!r.ok) throw new Error(r.status + " " + u.split("?")[0])
+            return await r.json()
+        } catch (e) {
+            if (i >= tries) throw e
+            await new Promise((ok) => setTimeout(ok, 400 * (i + 1)))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- fetching the data
+// 3DBAG: its paging skips (pages of 5, the next link jumps 10), so the box is asked for in
+// quarters until each answer fits on one page; every answer brings its own vertex transform, so
+// the buildings come back with their vertices already in RD metres
+async function fetchBuildings(b, onPage) {
+    const out = new Map()
+    const take = (d) => {
+        const t = d.metadata?.transform || { scale: [1, 1, 1], translate: [0, 0, 0] }
+        for (const f of d.features || []) {
+            if (out.has(f.id)) continue
+            f.verts = f.vertices.map((p) => [p[0] * t.scale[0] + t.translate[0], p[1] * t.scale[1] + t.translate[1], p[2] * t.scale[2] + t.translate[2]])
+            out.set(f.id, f)
+        }
+    }
+    let queue = [b], asked = 0
+    while (queue.length && asked < 400) {
+        const batch = queue.splice(0, 8)
+        asked += batch.length
+        const answers = await Promise.all(batch.map((bb) => getJSON(BAG3D + "?bbox=" + bb.map((n) => n.toFixed(2)).join(",")).then((d) => [bb, d])))
+        for (const [bb, d] of answers) {
+            take(d)
+            // numberMatched counts each building twice (the building and its part); a short
+            // page is the last one
+            const got = d.numberReturned ?? 0
+            const more = got >= 5 && (d.numberMatched ?? 0) > 2 * got
+            const w = bb[2] - bb[0]
+            if (more && w > 3) {
+                const mx = (bb[0] + bb[2]) / 2, my = (bb[1] + bb[3]) / 2
+                queue.push([bb[0], bb[1], mx, my], [mx, bb[1], bb[2], my], [bb[0], my, mx, bb[3]], [mx, my, bb[2], bb[3]])
+            }
+        }
+        onPage && onPage(out.size)
+    }
+    return [...out.values()]
+}
+// one BGT layer in the box, in RD
+async function fetchLayer(name, b) {
+    let u = BGT + name + "/items?f=json&limit=1000&bbox=" + b.join(",") + "&bbox-crs=" + encodeURIComponent(RD) + "&crs=" + encodeURIComponent(RD)
+    const out = []
+    for (let n = 0; u && n < 10; n++) {
+        const d = await getJSON(u)
+        for (const f of d.features || []) {
+            const p = f.properties || {}
+            if (p.eind_registratie || (p.relatieve_hoogteligging || 0) !== 0) continue
+            out.push(f)
+        }
+        const next = (d.links || []).find((l) => l.rel === "next")
+        u = next ? next.href : null
+    }
+    return out
+}
+
+// ---------------------------------------------------------------- the ground's look
+// what each piece of BGT ground becomes: a material name the hero knows (so the light
+// moods recolour it), its colour in daylight, its top (roads lie lower: a kerb), and how
+// good a spot it is for the Sett and the car (lower is better)
+const KIND = {
+    road: { name: "road", color: "#8E9199", top: 2, spot: 6 },
+    parking: { name: "parking", color: "#A6A9B1", top: 2, spot: 1 },
+    bike: { name: "bikePath", color: "#D3B8AE", top: 4, spot: 6 },
+    pavement: { name: "pavement", color: "#D9D6CF", top: 10, spot: 2 },
+    paving: { name: "paving", color: "#D6CFC2", top: 10, spot: 0 },
+    yard: { name: "lawn", color: "#C9D4B8", top: 10, spot: 0.4 },
+    green: { name: "lawn", color: "#C9D4B8", top: 10, spot: 2.5 },
+    sand: { name: "sand", color: "#E6DAC0", top: 10, spot: 3 },
+    water: { name: "water", color: "#A9C6E6", top: -1, spot: 100 },
+}
+function kindOf(layer, p) {
+    const f = (p.functie || p.fysiek_voorkomen || p.type || "").toLowerCase()
+    if (layer === "waterdeel") return "water"
+    if (layer === "wegdeel") {
+        if (/^(rijbaan|busbaan|ov-baan|overweg|spoorbaan)/.test(f)) return "road"
+        if (/parkeer/.test(f)) return "parking"
+        if (/fietspad/.test(f)) return "bike"
+        if (/inrit/.test(f)) return "paving"
+        return "pavement"
+    }
+    if (layer === "ondersteunendwegdeel") return /groen|gras|berm/.test((p.fysiek_voorkomen || "") + f) ? "green" : "pavement"
+    if (layer === "ondersteunendwaterdeel") return "green"
+    if (layer === "begroeidterreindeel") return /zand|duin/.test(f) ? "sand" : "green"
+    if (layer === "onbegroeidterreindeel") {
+        if (/^erf/.test(f)) return "yard"
+        if (/zand/.test(f)) return "sand"
+        return "paving"
+    }
+    return null
+}
+const GROUND_LAYERS = ["wegdeel", "ondersteunendwegdeel", "begroeidterreindeel", "onbegroeidterreindeel", "waterdeel", "ondersteunendwaterdeel"]
+
+// ---------------------------------------------------------------- 2D helpers (x, z in cm)
+function ringArea(r) {
+    let a = 0
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[j][1] + r[i][1])
+    return a / 2
+}
+function inRing(x, z, r) {
+    let ins = false
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+        const [xi, zi] = r[i], [xj, zj] = r[j]
+        if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) ins = !ins
+    }
+    return ins
+}
+function inPoly(x, z, p) {
+    if (x < p.box[0] || x > p.box[2] || z < p.box[1] || z > p.box[3]) return false
+    if (!inRing(x, z, p.outer)) return false
+    for (const h of p.holes) if (inRing(x, z, h)) return false
+    return true
+}
+function boxOf(ring) {
+    const b = [Infinity, Infinity, -Infinity, -Infinity]
+    for (const [x, z] of ring) {
+        b[0] = Math.min(b[0], x)
+        b[1] = Math.min(b[1], z)
+        b[2] = Math.max(b[2], x)
+        b[3] = Math.max(b[3], z)
+    }
+    return b
+}
+function centroid(ring) {
+    let a = 0, cx = 0, cz = 0
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const f = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1]
+        a += f
+        cx += (ring[j][0] + ring[i][0]) * f
+        cz += (ring[j][1] + ring[i][1]) * f
+    }
+    if (Math.abs(a) < 1e-9) return ring[0]
+    return [cx / (3 * a), cz / (3 * a)]
+}
+// Sutherland–Hodgman against the square [−h, h]²
+function clipSquare(ring, h) {
+    let pts = ring
+    const edges = [
+        (p) => p[0] >= -h, (p) => p[0] <= h, (p) => p[1] >= -h, (p) => p[1] <= h,
+    ]
+    const cut = [
+        (a, b) => lerpAt(a, b, 0, -h), (a, b) => lerpAt(a, b, 0, h), (a, b) => lerpAt(a, b, 1, -h), (a, b) => lerpAt(a, b, 1, h),
+    ]
+    for (let e = 0; e < 4 && pts.length; e++) {
+        const inside = edges[e], out = []
+        for (let i = 0; i < pts.length; i++) {
+            const a = pts[(i + pts.length - 1) % pts.length], b = pts[i]
+            if (inside(b)) {
+                if (!inside(a)) out.push(cut[e](a, b))
+                out.push(b)
+            } else if (inside(a)) out.push(cut[e](a, b))
+        }
+        pts = out
+    }
+    return pts
+}
+function lerpAt(a, b, axis, val) {
+    const t = (val - a[axis]) / (b[axis] - a[axis])
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+function segDist(px, pz, a, b) {
+    const dx = b[0] - a[0], dz = b[1] - a[1]
+    const L = dx * dx + dz * dz
+    const t = L ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / L)) : 0
+    return Math.hypot(px - (a[0] + t * dx), pz - (a[1] + t * dz))
+}
+function ringDist(x, z, r) {
+    let d = Infinity
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) d = Math.min(d, segDist(x, z, r[j], r[i]))
+    return d
+}
+function clean(ring) {
+    const out = []
+    for (const p of ring) {
+        const q = out[out.length - 1]
+        if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.5) out.push(p)
+    }
+    if (out.length > 1 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) <= 0.5) out.pop()
+    return out
+}
+
+// ---------------------------------------------------------------- 3D helpers
+function newell(pts) {
+    const n = new THREE.Vector3()
+    for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length]
+        n.x += (a.y - b.y) * (a.z + b.z)
+        n.y += (a.z - b.z) * (a.x + b.x)
+        n.z += (a.x - b.x) * (a.y + b.y)
+    }
+    return n.lengthSq() ? n.normalize() : n.set(0, 1, 0)
+}
+// a planar polygon (with holes) → triangles, wound so they face along its normal
+function triangulate(rings, out) {
+    const outer = rings[0]
+    if (outer.length < 3) return
+    const n = newell(outer)
+    const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z)
+    const to2 = ax >= ay && ax >= az ? (p) => new THREE.Vector2(p.y, p.z) : ay >= az ? (p) => new THREE.Vector2(p.x, p.z) : (p) => new THREE.Vector2(p.x, p.y)
+    const all = rings.flat()
+    let faces
+    try {
+        faces = THREE.ShapeUtils.triangulateShape(outer.map(to2), rings.slice(1).filter((r) => r.length >= 3).map((r) => r.map(to2)))
+    } catch {
+        return
+    }
+    const ab = new THREE.Vector3(), ac = new THREE.Vector3()
+    for (const [i, j, k] of faces) {
+        const a = all[i], b = all[j], c = all[k]
+        if (!a || !b || !c) continue
+        ab.subVectors(b, a)
+        ac.subVectors(c, a)
+        const flip = ab.cross(ac).dot(n) < 0
+        const tri = flip ? [a, c, b] : [a, b, c]
+        for (const p of tri) out.push(p.x, p.y, p.z)
+    }
+}
+function meshOf(positions, material) {
+    const g = new THREE.BufferGeometry()
+    g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3))
+    g.computeVertexNormals()
+    const m = new THREE.Mesh(g, material)
+    m.castShadow = m.receiveShadow = true
+    return m
+}
+// boxes (windows, panels) merged into one mesh: each is [w, h, d, matrix]
+function boxesMesh(list, material) {
+    if (!list.length) return null
+    const geos = list.map(([w, h, d, m]) => new THREE.BoxGeometry(w, h, d).applyMatrix4(m))
+    const g = mergeGeometries(geos, false)
+    geos.forEach((x) => x.dispose())
+    const mesh = new THREE.Mesh(g, material)
+    mesh.castShadow = mesh.receiveShadow = true
+    return mesh
+}
+// a box's matrix from its centre and its axes (u across, v up the face, n out of it)
+function basis(center, u, vv, n) {
+    return new THREE.Matrix4().makeBasis(u, vv, n).setPosition(center)
+}
+
+// ---------------------------------------------------------------- the look of the buildings
+const LOOK = {
+    walls: named("walls", C.walls),
+    roof: named("roof", "#B9BCC4"),
+    flatRoof: named("flatRoof", "#CDCFD5"),
+    windows: roleMaterial("windows"),
+    door: named("door", C.door),
+    // the neighbours: a step lighter, so the home stands out
+    nWalls: named("neighbourWalls", "#E8E9EC"),
+    nRoof: named("neighbourRoof", "#CBCED4"),
+    nFlat: named("neighbourFlatRoof", "#DADCE0"),
+    panels: roleMaterial("solarPanels"),
+}
+
+// ---------------------------------------------------------------- the scene
+// opts: size (half the side of the diorama, m), sett (the Sett, pole and car), panels, trees, neighbours
+export async function buildHome(addr, opts = {}, onStep = () => {}) {
+    const o = Object.assign({ size: 30, sett: true, panels: true, trees: true, neighbours: true }, opts)
+    const X0 = addr.x, Y0 = addr.y
+    const R = o.size * 1.6 + 10
+    const bbox = [X0 - R, Y0 - R, X0 + R, Y0 + R].map((n) => Math.round(n * 100) / 100)
+
+    onStep("Gebouwen ophalen (3DBAG)…")
+    const layersP = Promise.all(GROUND_LAYERS.concat(["vegetatieobject_punt", "pand"]).map((l) => fetchLayer(l, bbox).then((f) => [l, f]).catch(() => [l, []])))
+    const feats = await fetchBuildings(bbox, (n) => onStep("Gebouwen ophalen (3DBAG): " + n + "…"))
+    onStep("Omgeving ophalen (BGT)…")
+    const layers = Object.fromEntries(await layersP)
+
+    // the local frame before turning: east → +x, north → −z, in cm from the address
+    const loc = (X, Y) => [(X - X0) * 100, -(Y - Y0) * 100]
+
+    // ---- the buildings, with their footprints
+    const buildings = []
+    for (const f of feats) {
+        const objs = f.CityObjects || {}
+        const main = objs[f.id]
+        if (!main) continue
+        const a = main.attributes || {}
+        const ground = a.b3_h_maaiveld ?? 0
+        const fp = []
+        for (const gm of main.geometry || []) {
+            if (String(gm.lod) !== "0") continue
+            for (const surf of gm.boundaries) {
+                const rings = surf.map((r) => clean(r.map((i) => loc(f.verts[i][0], f.verts[i][1]))))
+                if (rings[0].length >= 3) fp.push({ outer: rings[0], holes: rings.slice(1).filter((r) => r.length >= 3), box: boxOf(rings[0]) })
+            }
+        }
+        // the parts' best geometry: 2.2, else 1.3, else 1.2
+        const parts = []
+        for (const cid of main.children || []) {
+            const c = objs[cid]
+            if (!c || !c.geometry) continue
+            const best = ["2.2", "1.3", "1.2"].map((l) => c.geometry.find((g) => String(g.lod) === l)).find(Boolean)
+            if (best) parts.push(best)
+        }
+        if (!fp.length && !parts.length) continue
+        buildings.push({ id: f.id, attrs: a, ground, fp, parts, verts: f.verts, top: ((a.b3_h_dak_max ?? a.b3_h_nok ?? ground + 6) - ground) * 100 })
+    }
+    // panden the 3DBAG doesn't have yet (new builds, sheds): their BGT footprint, as a block
+    const known = new Set(buildings.map((b) => b.id.replace("NL.IMBAG.Pand.", "")))
+    for (const f of layers.pand || []) {
+        const id = f.properties?.bag_pnd
+        if (!id || known.has(id)) continue
+        for (const poly of polys(f.geometry)) {
+            const rings = poly.map((r) => clean(r.map((p) => loc(p[0], p[1]))))
+            if (rings[0].length < 3) continue
+            known.add(id)
+            buildings.push({ id: "NL.IMBAG.Pand." + id, attrs: {}, ground: 0, fp: [{ outer: rings[0], holes: rings.slice(1), box: boxOf(rings[0]) }], parts: [], block: 380, top: 380 })
+        }
+    }
+    if (!buildings.length) throw new Error("Geen gebouwen gevonden rond dit adres.")
+
+    // ---- the home: the building the address lies in, else the nearest
+    let home = buildings.find((b) => b.fp.some((p) => inPoly(0, 0, p)))
+    if (!home) {
+        let best = Infinity
+        for (const b of buildings) for (const p of b.fp) {
+            const d = ringDist(0, 0, p.outer)
+            if (d < best) (best = d), (home = b)
+        }
+    }
+    const homeFp = home.fp.reduce((a, b) => (Math.abs(ringArea(b.outer)) > Math.abs(ringArea(a.outer)) ? b : a))
+    const [cx, cz] = centroid(homeFp.outer)
+
+    // ---- the ground, in the same frame
+    const ground = []
+    for (const name of GROUND_LAYERS) {
+        for (const f of layers[name] || []) {
+            const kind = kindOf(name, f.properties || {})
+            if (!kind) continue
+            for (const poly of polys(f.geometry)) {
+                const rings = poly.map((r) => clean(r.map((p) => loc(p[0], p[1]))))
+                if (rings[0].length >= 3) ground.push({ kind, outer: rings[0], holes: rings.slice(1).filter((r) => r.length >= 3), box: boxOf(rings[0]) })
+            }
+        }
+    }
+    const trees = (layers.vegetatieobject_punt || []).filter((f) => f.geometry?.type === "Point").map((f) => loc(f.geometry.coordinates[0], f.geometry.coordinates[1]))
+
+    // ---- which side is the street: the home's longest outside wall that faces the nearest
+    // road (a wall against a neighbour doesn't count)
+    let roads = ground.filter((g) => g.kind === "road")
+    if (!roads.length) roads = ground.filter((g) => g.kind === "pavement" || g.kind === "parking")
+    const others = buildings.filter((b) => b !== home)
+    const inOther = (x, z) => others.some((b) => b.fp.some((p) => inPoly(x, z, p)))
+    let facing = null
+    {
+        const r = homeFp.outer
+        const ccw = ringArea(r) < 0 // in x/z (z = −north) the sign flips; tested below anyway
+        let best = -Infinity
+        for (let i = 0; i < r.length; i++) {
+            const a = r[i], b = r[(i + 1) % r.length]
+            const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+            if (len < 150) continue
+            const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2
+            let nx = (b[1] - a[1]) / len, nz = -(b[0] - a[0]) / len
+            if (inPoly(mx + nx * 40, mz + nz * 40, homeFp)) (nx = -nx), (nz = -nz)
+            void ccw
+            if (inOther(mx + nx * 60, mz + nz * 60)) continue // a party wall
+            // how far a step out of this wall is from a road
+            let dRoad = Infinity
+            for (const g of roads) {
+                if (g.box[0] - 4000 > mx || g.box[2] + 4000 < mx || g.box[1] - 4000 > mz || g.box[3] + 4000 < mz) continue
+                const px = mx + nx * 300, pz = mz + nz * 300
+                const d = inPoly(px, pz, g) ? 0 : ringDist(px, pz, g.outer)
+                dRoad = Math.min(dRoad, d)
+            }
+            const score = Math.min(len, 1500) / 3000 - Math.min(dRoad, 4000) / 300
+            if (score > best) (best = score), (facing = { nx, nz, a, b })
+        }
+    }
+    const turnAngle = facing ? -Math.PI / 2 - Math.atan2(facing.nz, facing.nx) : 0
+    const cs = Math.cos(turnAngle), sn = Math.sin(turnAngle)
+    // the scene frame: around the home's centre, the street towards the camera
+    const T = ([x, z]) => {
+        const dx = x - cx, dz = z - cz
+        return [dx * cs - dz * sn, dx * sn + dz * cs]
+    }
+    const Tv = (X, Y, Z, base) => {
+        const [x, z] = T(loc(X, Y))
+        return new THREE.Vector3(x, (Z - base) * 100, z)
+    }
+    const H = o.size * 100
+    const turnPoly = (p) => {
+        const outer = p.outer.map(T), holes = p.holes.map((h) => h.map(T))
+        return { ...p, outer, holes, box: boxOf(outer) }
+    }
+    buildings.forEach((b) => (b.fp = b.fp.map(turnPoly)))
+    const groundT = ground.map(turnPoly)
+    const treesT = trees.map(T)
+
+    // which buildings stay: the ones that lie inside the diorama (the home always)
+    const M = 900
+    const inside = (b) => b === home || (o.neighbours && b.fp.every((p) => p.box[0] > -H - M && p.box[2] < H + M && p.box[1] > -H - M && p.box[3] < H + M) && b.fp.some((p) => { const [x, z] = centroid(p.outer); return Math.abs(x) < H && Math.abs(z) < H }))
+    const kept = buildings.filter(inside)
+
+    onStep("Scène bouwen…")
+    const root = new THREE.Group()
+    root.name = "sett-home"
+    // the diorama stands a little above the hero's own ground, so its edge shows as a tile
+    root.position.y = BASE
+
+    // ---- the base and the ground pieces, clipped to the square
+    root.add(slab({ w: 2 * H, d: 2 * H, depth: BASE + 2, radius: 1, bevel: 0, y: -2, top: "#DCDCE1", side: "#BFC0C7", sideName: "groundSide" }))
+    const byKind = {}
+    for (const g of groundT) {
+        if (g.box[2] < -H || g.box[0] > H || g.box[3] < -H || g.box[1] > H) continue
+        const outer = clean(clipSquare(g.outer, H))
+        if (outer.length < 3 || Math.abs(ringArea(outer)) < 400) continue
+        const s = new THREE.Shape(outer.map(([x, z]) => new THREE.Vector2(x, z)))
+        for (const h of g.holes) {
+            const hc = clean(clipSquare(h, H))
+            if (hc.length >= 3 && Math.abs(ringArea(hc)) > 100) s.holes.push(new THREE.Path(hc.map(([x, z]) => new THREE.Vector2(x, z))))
+        }
+        ;(byKind[g.kind] = byKind[g.kind] || []).push(s)
+    }
+    for (const [k, shapes] of Object.entries(byKind)) {
+        const K = KIND[k]
+        const depth = K.top + 2 // down to the base
+        const geo = new THREE.ExtrudeGeometry(shapes, { depth, bevelEnabled: false, curveSegments: 1 })
+        geo.rotateX(Math.PI / 2)
+        const m = new THREE.Mesh(geo, [mat(K.color, { name: K.name }), mat(shade(K.color, -0.06), { name: K.name })])
+        m.position.y = K.top
+        m.receiveShadow = true
+        m.name = "ground_" + k
+        root.add(m)
+    }
+
+    // ---- everything that stands on the ground: a step up from the street, at the kerb's height
+    const lift = new THREE.Group()
+    lift.name = "onGround"
+    lift.position.y = 10
+    root.add(lift)
+
+    // ---- the buildings
+    const homeInfo = { panels: 0, windows: 0 }
+    const floorH = (b) => {
+        const a = b.attrs
+        const n = a.b3_bouwlagen
+        const eave = ((a.b3_h_dak_min ?? a.b3_h_dak_50p ?? b.ground + 6) - b.ground) * 100
+        return n ? Math.max(250, Math.min(380, eave / n)) : 280
+    }
+    // a window spot is blocked if a neighbour stands right outside it
+    const blocked = (x, z, y, self) => kept.some((b) => b !== self && b.top > y && b.fp.some((p) => inPoly(x, z, p)))
+    let frontWall = null // the home's wall on the street, for the door
+    let homeWins = []
+    for (const b of kept) {
+        const isHome = b === home
+        const wallPos = [], roofPos = [], flatPos = [], wins = []
+        const roofs = [] // the home's roof faces, for the panels
+        if (b.parts.length) {
+            for (const gm of b.parts) {
+                const sem = gm.semantics
+                const shells = gm.type === "Solid" ? gm.boundaries : gm.type === "MultiSolid" ? gm.boundaries.flat() : [gm.boundaries]
+                shells.forEach((shell, si) => {
+                    shell.forEach((surf, fi) => {
+                        const vi = sem ? (gm.type === "Solid" ? sem.values?.[si]?.[fi] : sem.values?.[fi]) : null
+                        const st = vi != null ? sem.surfaces[vi] : null
+                        const type = st?.type || "WallSurface"
+                        if (type === "GroundSurface") return
+                        const rings = surf.map((r) => r.map((i) => Tv(b.verts[i][0], b.verts[i][1], b.verts[i][2], b.ground)))
+                        if (type === "RoofSurface") {
+                            const n = newell(rings[0])
+                            const sloped = n.y < 0.94
+                            triangulate(rings, sloped ? roofPos : flatPos)
+                            if (isHome) roofs.push({ rings, n, slope: st.b3_hellingshoek ?? THREE.MathUtils.radToDeg(Math.acos(Math.min(1, n.y))), azimuth: st.b3_azimut })
+                        } else {
+                            triangulate(rings, wallPos)
+                            if (type === "WallSurface" && st?.on_footprint_edge !== false) wallWindows(b, rings[0], wins, isHome)
+                        }
+                    })
+                })
+            }
+        } else {
+            // a block from its footprint
+            for (const p of b.fp) {
+                const s = new THREE.Shape(p.outer.map(([x, z]) => new THREE.Vector2(x, z)))
+                p.holes.forEach((h) => s.holes.push(new THREE.Path(h.map(([x, z]) => new THREE.Vector2(x, z)))))
+                const geo = new THREE.ExtrudeGeometry(s, { depth: b.block, bevelEnabled: false })
+                geo.rotateX(Math.PI / 2)
+                geo.translate(0, b.block, 0)
+                const m = new THREE.Mesh(geo, [isHome ? LOOK.flatRoof : LOOK.nFlat, isHome ? LOOK.walls : LOOK.nWalls])
+                m.castShadow = m.receiveShadow = true
+                lift.add(m)
+            }
+        }
+        const g = new THREE.Group()
+        g.name = isHome ? "home" : "building"
+        if (wallPos.length) g.add(meshOf(wallPos, isHome ? LOOK.walls : LOOK.nWalls))
+        if (roofPos.length) g.add(meshOf(roofPos, isHome ? LOOK.roof : LOOK.nRoof))
+        if (flatPos.length) g.add(meshOf(flatPos, isHome ? LOOK.flatRoof : LOOK.nFlat))
+        if (isHome) homeWins = wins
+        else {
+            const wm = boxesMesh(wins, LOOK.windows)
+            if (wm) g.add(wm)
+        }
+        if (isHome) {
+            if (o.panels) {
+                const pm = solarPanels(roofs)
+                if (pm) g.add(pm.mesh), (homeInfo.panels = pm.count), (homeInfo.panelAnchor = pm.anchor)
+            }
+        }
+        lift.add(g)
+    }
+
+    // windows on one wall: rows per floor, evenly spaced, where they fit the wall
+    function wallWindows(b, ring, out, isHome) {
+        const n = newell(ring)
+        if (Math.abs(n.y) > 0.25) return
+        const nh = new THREE.Vector3(n.x, 0, n.z).normalize()
+        const u = new THREE.Vector3(nh.z, 0, -nh.x) // along the wall (u × up = n)
+        const up = new THREE.Vector3(0, 1, 0)
+        const o2 = ring.map((p) => [p.x * u.x + p.z * u.z, p.y])
+        const ub = boxOf(o2)
+        const width = ub[2] - ub[0]
+        if (width < 160) return
+        const d0 = ring[0].x * nh.x + ring[0].z * nh.z // the wall's plane
+        const fh = floorH(b)
+        const floors = Math.max(1, Math.min(30, Math.floor((ub[3] - 40) / fh)))
+        const pitch = 210
+        const nWin = Math.max(1, Math.floor((width - 80) / pitch))
+        const start = ub[0] + (width - (nWin - 1) * pitch) / 2
+        const front = isHome && frontFacing(nh)
+        if (front && (!frontWall || width > frontWall.width)) frontWall = { ring, nh, u, d0, ub, width, fh }
+        for (let f = 0; f < floors; f++) {
+            const h = f === 0 ? 150 : 135, w = 105
+            const vc = f * fh + (f === 0 ? 75 : 80) + h / 2
+            for (let i = 0; i < nWin; i++) {
+                const uc = start + i * pitch
+                const corners = [[uc - w / 2 - 15, vc - h / 2 - 15], [uc + w / 2 + 15, vc - h / 2 - 15], [uc + w / 2 + 15, vc + h / 2 + 15], [uc - w / 2 - 15, vc + h / 2 + 15]]
+                if (!corners.every(([a, c]) => inRing(a, c, o2))) continue
+                const c = new THREE.Vector3().addScaledVector(u, uc).addScaledVector(nh, d0 + 2)
+                c.y = vc
+                if (blocked(c.x + nh.x * 50, c.z + nh.z * 50, vc, b)) continue
+                out.push([w, h, 8, basis(c, u, up, nh), { f, uc, ring }])
+            }
+        }
+    }
+    function frontFacing(nh) {
+        return nh.z < -0.8
+    }
+
+    // solar panels: on the home's best roof face (sloped and sunny, else flat), in rows that fit
+    function solarPanels(roofs) {
+        if (!roofs.length) return null
+        // sunny: facing south (in RD: north is +y; the azimuth is from north, clockwise)
+        const sun = (r) => (r.azimuth == null ? 0.5 : 0.5 - 0.5 * Math.cos(THREE.MathUtils.degToRad(r.azimuth)))
+        const area = (r) => {
+            const n = r.n
+            const pts = r.rings[0]
+            let s = new THREE.Vector3()
+            for (let i = 0; i < pts.length; i++) s.add(new THREE.Vector3().crossVectors(pts[i], pts[(i + 1) % pts.length]))
+            return Math.abs(s.dot(n)) / 2
+        }
+        const cand = roofs.map((r) => ({ r, a: area(r) })).filter((x) => x.a > 4e4)
+        if (!cand.length) return null
+        const score = (x) => (x.r.slope > 8 && x.r.slope < 65 ? x.a * (0.25 + sun(x.r)) : x.a * 0.55)
+        cand.sort((p, q) => score(q) - score(p))
+        const boxes = []
+        let anchor = null
+        for (const { r } of cand.slice(0, 2)) {
+            const flat = r.slope <= 8
+            const n = r.n.clone()
+            // in-plane axes: a across (level), b up the slope
+            let a = flat ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(-n.z, 0, n.x).normalize()
+            if (!flat && a.lengthSq() < 1e-6) a = new THREE.Vector3(1, 0, 0)
+            const bb = new THREE.Vector3().crossVectors(a, n).normalize() // up the slope
+            const pts = r.rings[0]
+            const o0 = pts[0]
+            const p2 = pts.map((p) => [p.clone().sub(o0).dot(a), p.clone().sub(o0).dot(bb)])
+            const bx = boxOf(p2)
+            const pw = 104, ph = 172, gap = 5, edge = 45
+            const fits = []
+            for (let y = bx[1] + edge; y + ph <= bx[3] - edge; y += ph + gap) {
+                for (let x = bx[0] + edge; x + pw <= bx[2] - edge; x += pw + gap) {
+                    const cs4 = [[x, y], [x + pw, y], [x + pw, y + ph], [x, y + ph]]
+                    if (cs4.every(([p, q]) => inRing(p, q, p2) && ringDist(p, q, p2) >= edge - 1)) fits.push([x + pw / 2, y + ph / 2])
+                }
+            }
+            if (!fits.length) continue
+            // centre the field on the face
+            const fb = boxOf(fits)
+            const sx = (bx[0] + bx[2]) / 2 - (fb[0] + fb[2]) / 2, sy = 0
+            const shifted = fits.map(([p, q]) => [p + sx, q + sy]).filter(([p, q]) => [[p - pw / 2, q - ph / 2], [p + pw / 2, q - ph / 2], [p + pw / 2, q + ph / 2], [p - pw / 2, q + ph / 2]].every(([s, t]) => inRing(s, t, p2)))
+            const use = (shifted.length >= fits.length ? shifted : fits).slice(0, 24)
+            for (const [p, q] of use) {
+                const c = o0.clone().addScaledVector(a, p).addScaledVector(bb, q).addScaledVector(n, 6)
+                boxes.push([ph, pw, 5, basis(c, bb, a, n)])
+            }
+            if (!anchor) {
+                // where the solar line starts: the lowest middle of the field
+                const ub = boxOf(use)
+                const c = o0.clone().addScaledVector(a, (ub[0] + ub[2]) / 2).addScaledVector(bb, ub[1] - ph / 2 - 12).addScaledVector(n, 8)
+                anchor = c
+            }
+            if (boxes.length >= 10) break
+        }
+        if (!boxes.length) return null
+        return { mesh: boxesMesh(boxes, LOOK.panels), count: boxes.length, anchor }
+    }
+
+    // ---- the front door: on the street wall, near its middle (and away from the Sett's side)
+    root.updateMatrixWorld(true)
+    const homeBox = new THREE.Box3()
+    lift.children.filter((c) => c.name === "home").forEach((c) => homeBox.expandByObject(c))
+    const zFront = frontWall ? -frontWall.d0 : homeBox.min.z
+    let door = null
+    let doorAt = null
+    if (frontWall) {
+        const { u, nh, d0, ub } = frontWall
+        const uc = (ub[0] + ub[2]) / 2 + Math.min(120, (ub[2] - ub[0]) / 4)
+        const c = new THREE.Vector3().addScaledVector(u, uc).addScaledVector(nh, d0 + 3)
+        c.y = 110
+        const dm = boxesMesh([[100, 220, 10, basis(c, u, new THREE.Vector3(0, 1, 0), nh)]], LOOK.door)
+        lift.children.find((c2) => c2.name === "home").add(dm)
+        door = new THREE.Vector3(c.x, 0, c.z)
+        doorAt = { ring: frontWall.ring, uc }
+    }
+    // the home's windows, but none where the door is
+    {
+        const keep = homeWins.filter((w) => !(doorAt && w[4].ring === doorAt.ring && w[4].f === 0 && Math.abs(w[4].uc - doorAt.uc) < 150))
+        const wm = boxesMesh(keep, LOOK.windows)
+        if (wm) lift.children.find((c2) => c2.name === "home").add(wm)
+        homeInfo.windows = keep.length
+    }
+
+    // ---- the Sett, its pole and the car, in front of the home
+    let settAt = null
+    if (o.sett) {
+        const cl = settCluster()
+        const parts = cl.footprints // [x0, z0, x1, z1] boxes around the Sett's origin
+        // every spot in front of the home, scored by what's under the Sett and the car
+        const groundAt = (x, z) => {
+            if (Math.abs(x) > H || Math.abs(z) > H) return 50
+            if (kept.some((b) => b.fp.some((p) => inPoly(x, z, p)))) return 100
+            for (const g of groundT) if (inPoly(x, z, g)) return KIND[g.kind].spot
+            return 3
+        }
+        const x0 = homeBox.min.x - 200, x1 = homeBox.max.x + 200
+        let best = Infinity
+        for (let z = zFront - 40 - cl.reach; z > zFront - 1400; z -= 40) {
+            for (let x = x0; x <= x1; x += 40) {
+                let s = 0, n = 0
+                for (const [a0, b0, a1, b1, wgt] of parts)
+                    for (let px = a0; px <= a1; px += 60)
+                        for (let pz = b0; pz <= b1; pz += 60) {
+                            s += groundAt(x + px, z + pz) * wgt
+                            n += wgt
+                        }
+                s = s / n + (zFront - z) / 400 + Math.abs(x - (homeBox.min.x + homeBox.max.x) / 2) / 900
+                if (s < best) (best = s), (settAt = new THREE.Vector3(x, 0, z))
+            }
+        }
+        cl.group.position.copy(settAt)
+        lift.add(cl.group)
+        // energy, as on the hero: sun from the panels to the Sett, the Sett into the home
+        const bat = cl.battery.clone().add(settAt)
+        if (homeInfo.panelAnchor) {
+            const p0 = homeInfo.panelAnchor
+            const zIn = Math.max(zFront + 70, Math.min(p0.z, homeBox.max.z - 70))
+            const run = [p0, new THREE.Vector3(p0.x, 8, p0.z), new THREE.Vector3(p0.x, 8, zIn), new THREE.Vector3(bat.x - 47, 8, zIn), new THREE.Vector3(bat.x - 47, 8, bat.z), new THREE.Vector3(bat.x - 47, -2, bat.z)]
+            lift.add(energyLine(dedupe(run), C.energyDay, Object.assign({ name: "energy_solar" }, LINE)))
+            lift.add(originDot(p0, "energy_solar"))
+        }
+        if (door) {
+            const run = [bat, new THREE.Vector3(bat.x, 8, bat.z), new THREE.Vector3(bat.x + 84, 8, bat.z), new THREE.Vector3(bat.x + 84, 8, zFront - 45), new THREE.Vector3(door.x, 8, zFront - 45), new THREE.Vector3(door.x, 8, zFront - 4), new THREE.Vector3(door.x, 22, zFront + 4)]
+            lift.add(energyLine(dedupe(run), C.green, Object.assign({ name: "energy_flow" }, LINE)))
+        }
+        lift.add(originDot(bat, "energy_flow"))
+    }
+
+    // ---- trees: the BGT's, kept clear of the home, the Sett and the car
+    if (o.trees) {
+        const r = rng(Math.round(X0 + Y0))
+        const clear = new THREE.Box3()
+        if (settAt) clear.setFromCenterAndSize(settAt.clone().add(new THREE.Vector3(-250, 0, -150)), new THREE.Vector3(1200, 10, 1000))
+        treesT.forEach(([x, z], i) => {
+            if (Math.abs(x) > H - 150 || Math.abs(z) > H - 150) return
+            if (kept.some((b) => b.fp.some((p) => inPoly(x, z, p) || ringDist(x, z, p.outer) < 120))) return
+            if (!clear.isEmpty() && clear.containsPoint(new THREE.Vector3(x, 5, z))) return
+            const t = tree(r, 0.95 + r() * 0.3)
+            t.name = "tree_" + i
+            t.position.set(x, -1, z)
+            lift.add(t)
+        })
+    }
+
+    // ---- framing: the home and the Sett, with some room
+    const focusBox = homeBox.clone()
+    if (settAt) focusBox.expandByPoint(settAt.clone().add(new THREE.Vector3(-650, 0, -450)))
+    focusBox.expandByVector(new THREE.Vector3(250, 0, 250))
+    root.userData.frame = { min: focusBox.min.toArray(), max: focusBox.max.toArray() }
+
+    const a = home.attrs
+    return {
+        group: root,
+        info: {
+            address: addr.name,
+            pand: home.id.replace("NL.IMBAG.Pand.", ""),
+            year: a.oorspronkelijkbouwjaar || null,
+            roof: { slanted: "schuin dak", "multiple horizontal": "platte daken, op verschillende hoogtes", "single horizontal": "plat dak", horizontal: "plat dak" }[a.b3_dak_type] || a.b3_dak_type || null,
+            height: a.b3_h_nok != null ? a.b3_h_nok - home.ground : a.b3_h_dak_max != null ? a.b3_h_dak_max - home.ground : null,
+            floors: a.b3_bouwlagen || null,
+            area: a.b3_opp_grond || null,
+            panels: homeInfo.panels,
+            buildings: kept.length,
+            trees: lift.children.filter((c) => /^tree_/.test(c.name)).length,
+        },
+    }
+}
+const LINE = { r: 2.8, radial: 6, segLen: 6, beads: false }
+const BASE = 45
+function dedupe(pts) {
+    return pts.filter((p, i) => i === 0 || p.distanceTo(pts[i - 1]) > 1)
+}
+function polys(geom) {
+    if (!geom) return []
+    if (geom.type === "Polygon") return [geom.coordinates]
+    if (geom.type === "MultiPolygon") return geom.coordinates
+    return []
+}
+
+// the particulieren hero's Sett corner: the Sett and its pole, the car on the cable, the
+// charge line, in the homepage colours; its origin is the Sett, the home lies towards +z
+function settCluster() {
+    const g = new THREE.Group()
+    g.name = "sett"
+    const set = homeSet({ carOn: true, trees: false, bushes: false, cable: true })
+    // homeSet brings the homepage's own house and path too: this scene has the real home
+    const drop = [set.children[0], set.children[3]]
+    drop.forEach((c) => set.remove(c))
+    set.traverse((o) => o.isMesh && /^Pipe\.002/.test(o.name) && (o.visible = false))
+    g.add(set)
+    const W = (x, y, z) => v(x - P.settCenter.x, y - GRADE, z - P.settCenter.z)
+    const origin = new THREE.Vector3(P.settCenter.x, GRADE, P.settCenter.z)
+    const socket = new THREE.Box3().setFromObject(P.parts["Extruded.009"]).getCenter(new THREE.Vector3())
+    const cl = cableCenterline(P.parts["Pipe.002"], socket)
+    const cablePts = cl.points.map((p) => p.clone().sub(origin))
+    g.add(chargeCable(cablePts, cl.radius * 2.6))
+    const battery = W(-2, 72, -12)
+    const toSocket = filletPath([battery, W(-2, 82, -12), W(-39, 82, -12), W(-39, 82, 172), W(-39, socket.y - 4, 172)], 12)
+    g.add(energyLine(toSocket.concat([cablePts[0]]), C.green, Object.assign({ name: "energy_flow" }, LINE)))
+    homeSett(g)
+    // where it stands: the Sett (with its pole) and the car, as boxes around the origin
+    g.updateMatrixWorld(true)
+    const settB = new THREE.Box3().setFromObject(set.children[0])
+    set.children.slice(1, 2).forEach((c) => settB.union(new THREE.Box3().setFromObject(c)))
+    const carB = new THREE.Box3().setFromObject(set.children[set.children.length - 1])
+    return {
+        group: g,
+        battery,
+        footprints: [
+            [settB.min.x, settB.min.z, settB.max.x, settB.max.z, 2],
+            [carB.min.x, carB.min.z, carB.max.x, carB.max.z, 1],
+        ],
+        reach: Math.max(settB.max.z, carB.max.z),
+    }
+}

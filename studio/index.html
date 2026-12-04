@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sett Designer</title>
-<!-- The Sett Designer's start page: the three parts (slides, the interactive Sett box,
-     the asset library), and the workshop tools below them. -->
+<!-- The Sett Designer's start page: its four parts (slides, the interactive Sett box,
+     the asset library, your own home as a Sett scene). -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Geist+Mono:wght@500;600&display=block" rel="stylesheet">
@@ -28,7 +28,7 @@
   h1{ font-weight:800; font-size:clamp(44px, 6.4vw, 88px); line-height:.95; letter-spacing:-.035em; margin:0; }
   .intro p{ margin:24px 0 0; font-size:19px; color:var(--muted); max-width:600px; }
   /* the three parts */
-  .parts{ display:grid; grid-template-columns:1.25fr 1fr 1fr; gap:20px; }
+  .parts{ display:grid; grid-template-columns:1fr 1fr; gap:20px; }
   .part{ position:relative; display:flex; flex-direction:column; border-radius:28px; overflow:hidden; background:var(--ink2); box-shadow:inset 0 0 0 1px var(--line); transition:transform .35s cubic-bezier(.2,.8,.2,1), box-shadow .35s; }
   .part:hover{ transform:translateY(-6px); box-shadow:inset 0 0 0 1px rgba(223,228,244,.22), 0 30px 60px rgba(0,0,0,.4); }
   .pic{ position:relative; aspect-ratio:16/10; overflow:hidden; background:radial-gradient(80% 80% at 50% 30%, #1b2a55, #0b1224); }
@@ -55,7 +55,7 @@
   <section class="intro">
     <div class="eyebrow">Sett Designer</div>
     <h1>Beelden van Sett, klaar voor gebruik.</h1>
-    <p>Maak slides met de 3D-scènes van de site, laat Sett van alle kanten zien, of pak een kant-en-klare render, foto of video uit de bibliotheek.</p>
+    <p>Maak slides met de 3D-scènes van de site, laat Sett van alle kanten zien, zet een huis op een adres in Sett-stijl, of pak een kant-en-klare render, foto of video uit de bibliotheek.</p>
   </section>
 
   <section class="parts">
@@ -73,6 +73,14 @@
         <h2>Interactieve Sett-box</h2>
         <p>Draai de Sett 96 rond, open hem en bekijk wat erin zit: de accu's, de omvormer en de laadpaal.</p>
         <span class="go">Open de box <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
+      </div>
+    </a>
+    <a class="part" href="./generate.html">
+      <div class="pic"><img src="./previews/home.jpg" alt="Een huis met zonnepanelen, een Sett en een auto ervoor, gemaakt uit open data"><span class="tag">Adres · 3D</span></div>
+      <div class="body">
+        <h2>Jouw huis</h2>
+        <p>Typ een adres en de studio bouwt het huis en de straat na uit open data, in de stijl van de site: met zonnepanelen op het dak en een Sett ervoor.</p>
+        <span class="go">Genereer een huis <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>
       </div>
     </a>
     <a class="part" href="./assets.html">

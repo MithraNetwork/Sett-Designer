@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sett studio · jouw huis</title>
+<!-- Your home as a Sett scene: type an address, and the studio builds the house and its street
+     from open data (3DBAG for the buildings, BGT for the ground, PDOK for the address) in the look
+     of the page heroes, with a Sett, its pole and the car in front. Shown in the heroes' own
+     component; saved as a PNG or as a GLB for that component. Everything runs in this browser. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Geist+Mono:wght@500;600&display=block" rel="stylesheet">
+<style>
+  :root{ color-scheme:dark; --bg:#0c0e13; --panel:#12151c; --line:#232836; --ink:#dfe4f2; --muted:#8a93a8; --lime:#8DFF66; }
+  *{ box-sizing:border-box; }
+  html, body{ margin:0; height:100%; background:var(--bg); font:500 13px/1.4 Outfit, system-ui, sans-serif; color:var(--ink); overflow:hidden; }
+  .app{ display:grid; grid-template-columns:300px 1fr 300px; height:calc(100vh - var(--sd-nav, 56px)); }
+  aside{ background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:16px 16px 24px; }
+  aside.right{ border-right:0; border-left:1px solid var(--line); }
+  h3{ margin:20px 4px 8px; font:600 10.5px "Geist Mono", ui-monospace, monospace; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
+  h3:first-child{ margin-top:0; }
+  .center{ position:relative; overflow:hidden; display:grid; place-items:center; background:radial-gradient(60% 60% at 50% 40%, #171b24, #0c0e13); }
+  .stage{ position:absolute; left:50%; top:calc(50% - 14px); transform-origin:center; box-shadow:0 20px 80px rgba(0,0,0,.55); background:#0f131b; }
+  .scene{ position:absolute; inset:0; cursor:grab; touch-action:none; }
+  .scene.panning{ cursor:grabbing; }
+  .hint{ position:absolute; left:16px; bottom:12px; color:var(--muted); font-size:12px; }
+  /* the empty stage and the busy one */
+  .placeholder{ position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); padding:40px; }
+  .placeholder b{ display:block; font:700 44px/1.05 Outfit, sans-serif; color:#F4F6FB; letter-spacing:-.02em; margin-bottom:14px; }
+  .placeholder span{ font-size:22px; }
+  .busy{ position:absolute; inset:0; display:none; place-items:center; background:rgba(12,14,19,.55); backdrop-filter:blur(3px); font:600 24px Outfit, sans-serif; color:#F4F6FB; }
+  .busy.on{ display:grid; }
+  .busy i{ display:inline-block; width:14px; height:14px; border-radius:50%; background:var(--lime); margin-right:14px; animation:pulse 1s ease-in-out infinite; vertical-align:middle; }
+  @keyframes pulse{ 50%{ opacity:.25; transform:scale(.7); } }
+  /* the address */
+  .find{ position:relative; margin:0 4px; }
+  .find input{ width:100%; font:inherit; font-size:14px; color:var(--ink); background:#1a1e28; border:1px solid var(--line); border-radius:10px; padding:11px 12px; }
+  .find input:focus{ outline:none; border-color:#4a5470; }
+  .sugg{ position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:20; background:#171b24; border:1px solid var(--line); border-radius:10px; overflow:hidden; box-shadow:0 18px 40px rgba(0,0,0,.45); }
+  .sugg button{ display:block; width:100%; text-align:left; font:inherit; color:var(--ink); background:none; border:0; padding:9px 12px; cursor:pointer; }
+  .sugg button:hover, .sugg button.on{ background:#222838; }
+  .picked{ margin:8px 4px 0; color:var(--muted); font-size:12px; min-height:17px; }
+  /* the controls */
+  .row{ display:flex; align-items:center; gap:10px; margin:8px 4px; }
+  .row label{ width:62px; color:var(--muted); flex:none; }
+  .row input[type=range]{ flex:1; accent-color:var(--lime); }
+  .row output{ width:34px; text-align:right; color:var(--muted); font:500 11px "Geist Mono", monospace; }
+  select, button.b{ font:inherit; color:var(--ink); background:#1a1e28; border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  select{ flex:1; min-width:0; }
+  button.b{ cursor:pointer; }
+  button.b:hover{ border-color:#384057; }
+  button.b.main{ width:100%; margin-top:6px; background:var(--lime); color:#060C1A; border-color:var(--lime); font-weight:700; padding:11px; }
+  button.b.main:disabled{ opacity:.45; cursor:default; }
+  button.b.wide{ width:100%; margin-top:8px; }
+  .btns{ display:flex; gap:8px; flex-wrap:wrap; margin:8px 4px; }
+  .check{ display:flex; align-items:center; gap:8px; margin:8px 4px; color:var(--muted); }
+  .status{ margin:10px 4px 0; color:var(--lime); min-height:18px; font-size:12px; }
+  .status.err{ color:#FFB4A8; }
+  .gen{ margin:12px 4px 0; }
+  /* what we know about the home */
+  .facts{ margin:6px 4px 0; display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .fact{ background:#171b24; border:1px solid var(--line); border-radius:10px; padding:9px 10px; }
+  .fact small{ display:block; color:var(--muted); font-size:11px; margin-bottom:2px; }
+  .fact b{ font:700 16px Outfit, sans-serif; color:#F4F6FB; }
+  .fact.wide{ grid-column:1 / -1; }
+  .note{ margin:10px 4px 0; color:var(--muted); font-size:11.5px; line-height:1.5; }
+  .note a{ color:var(--ink); }
+</style>
+<script type="module" src="./nav.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h3>Adres</h3>
+    <div class="find">
+      <input id="q" type="text" placeholder="Straat en huisnummer, plaats" autocomplete="off" spellcheck="false">
+      <div class="sugg" id="sugg" hidden></div>
+    </div>
+    <div class="picked" id="picked"></div>
+
+    <h3>Wat erin komt</h3>
+    <div class="row"><label>Omgeving</label>
+      <select id="size">
+        <option value="20">Klein · 40 × 40 m</option>
+        <option value="30" selected>Middel · 60 × 60 m</option>
+        <option value="45">Groot · 90 × 90 m</option>
+      </select>
+    </div>
+    <label class="check"><input id="optSett" type="checkbox" checked> Sett, laadpaal en auto</label>
+    <label class="check"><input id="optPanels" type="checkbox" checked> Zonnepanelen op het dak</label>
+    <label class="check"><input id="optTrees" type="checkbox" checked> Bomen</label>
+    <label class="check"><input id="optNeighbours" type="checkbox" checked> De buren</label>
+    <div class="gen"><button class="b main" id="go" disabled>Genereer mijn huis</button></div>
+    <div class="status" id="status"></div>
+
+    <h3>Het huis</h3>
+    <div class="facts" id="facts"><div class="fact wide"><small>Nog geen huis</small><b>Kies een adres</b></div></div>
+    <p class="note">Gebouwen uit de <a href="https://3dbag.nl" target="_blank" rel="noopener">3DBAG</a> (TU Delft), de omgeving uit de BGT en het adres uit de BAG, via <a href="https://www.pdok.nl" target="_blank" rel="noopener">PDOK</a>. De ramen, de deur en de panelen zijn een schatting; de Sett komt op de beste plek voor het huis.</p>
+  </aside>
+  <main class="center" id="center">
+    <div class="stage" id="stage">
+      <div class="scene" id="scene"></div>
+      <div class="placeholder" id="placeholder"><div><b>Jouw huis als Sett-scène</b><span>Typ links een adres en klik op Genereer.</span></div></div>
+      <div class="busy" id="busy"><div><i></i><span id="busyText">Bezig…</span></div></div>
+    </div>
+    <div class="hint">Sleep de scène om te verschuiven</div>
+  </main>
+  <aside class="right">
+    <h3>Beeld</h3>
+    <div class="row"><label>Formaat</label>
+      <select id="format">
+        <option value="1920x1080">16:9 · 3840×2160</option>
+        <option value="1440x1080">4:3 · 2880×2160</option>
+        <option value="1080x1080">1:1 · 2160×2160</option>
+        <option value="1080x1350">4:5 · 2160×2700</option>
+        <option value="1080x1920">9:16 · 2160×3840</option>
+      </select>
+    </div>
+    <div class="row"><label>Licht</label>
+      <select id="vibe">
+        <option value="zonnig">Zonnig</option>
+        <option value="ochtend">Ochtend</option>
+        <option value="goudenUur">Gouden uur</option>
+        <option value="blauwUur">Blauw uur</option>
+        <option value="paarseAvond">Paarse avond</option>
+        <option value="groeneNacht">Groene nacht</option>
+      </select>
+    </div>
+    <div class="row"><label>Zoom</label><input id="zoom" type="range" min="0.5" max="2.2" step="0.05"><output id="zoomV"></output></div>
+    <div class="row"><label>Draai</label><input id="turn" type="range" min="-60" max="60" step="1"><output id="turnV"></output></div>
+    <div class="row"><label>Hoogte</label><input id="tilt" type="range" min="-12" max="40" step="1"><output id="tiltV"></output></div>
+    <label class="check"><input id="motion" type="checkbox"> Beweging (camera en stroom)</label>
+    <div class="btns"><button class="b" id="resetView">Beeld herstellen</button></div>
+
+    <h3>Exporteren</h3>
+    <button class="b main" id="png" disabled>Download PNG</button>
+    <button class="b wide" id="glb" disabled>Download 3D-scène (GLB)</button>
+    <div class="status" id="exportStatus"></div>
+    <p class="note">De GLB past in de hero-component van de site (SettHero3D), net als de scènes van de pagina-hero's.</p>
+  </aside>
+</div>
+<script type="module">
+import React from "https://esm.sh/react@18.3.1"
+import { createRoot } from "https://esm.sh/react-dom@18.3.1/client"
+import SettHero3D from "./lib/SettHero3D.js"
+import { findAddress, buildHome } from "./home.js"
+import * as core from "./core.js"
+
+const SCALE = 2
+const $ = (id) => document.getElementById(id)
+const stage = $("stage"), scene = $("scene"), status = $("status")
+const KEY = "sett-studio:home"
+const VIEW0 = { format: "1920x1080", vibe: "zonnig", zoom: 1, turn: 0, tilt: 0, motion: false, panX: 0, panY: 0 }
+const SKY = { blauwUur: ["#060C1A", "#1F0748"], zonnig: ["#4A99F1", "#FCF0D7"] }
+let st = { ...VIEW0 }, picked = null, modelUrl = null, glbBlob = null, version = 0, info = null
+try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}").view || {}) } catch {}
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ view: st, address: picked })) } catch {} }
+const size = () => st.format.split("x").map(Number)
+
+// ---------------------------------------------------------------- the Sett model, once
+const modelReady = core.loadModel("/")
+
+// ---------------------------------------------------------------- the address field
+const q = $("q"), sugg = $("sugg")
+let list = [], hi = -1, timer = 0, asked = 0
+function showList() {
+  sugg.innerHTML = ""
+  sugg.hidden = !list.length
+  list.forEach((a, i) => {
+    const b = document.createElement("button")
+    b.textContent = a.name
+    b.className = i === hi ? "on" : ""
+    b.addEventListener("mousedown", (e) => (e.preventDefault(), pick(a)))
+    sugg.appendChild(b)
+  })
+}
+function pick(a) {
+  picked = a
+  q.value = a.name
+  list = []
+  showList()
+  $("picked").textContent = "RD " + Math.round(a.x) + ", " + Math.round(a.y)
+  $("go").disabled = false
+  persist()
+}
+q.addEventListener("input", () => {
+  picked = null
+  $("go").disabled = true
+  $("picked").textContent = ""
+  clearTimeout(timer)
+  timer = setTimeout(async () => {
+    const n = ++asked
+    try {
+      const r = await findAddress(q.value)
+      if (n !== asked) return
+      list = r
+      hi = r.length ? 0 : -1
+      showList()
+    } catch { list = []; showList() }
+  }, 180)
+})
+q.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" && list.length) (hi = (hi + 1) % list.length), showList(), e.preventDefault()
+  else if (e.key === "ArrowUp" && list.length) (hi = (hi + list.length - 1) % list.length), showList(), e.preventDefault()
+  else if (e.key === "Enter") {
+    e.preventDefault()
+    if (list[hi]) pick(list[hi]), generate()
+    else if (picked) generate()
+  } else if (e.key === "Escape") (list = []), showList()
+})
+q.addEventListener("blur", () => setTimeout(() => ((list = []), showList()), 120))
+
+// ---------------------------------------------------------------- generating
+const busy = (t) => {
+  $("busy").classList.toggle("on", !!t)
+  if (t) $("busyText").textContent = t
+}
+async function generate() {
+  if (!picked) return
+  $("go").disabled = true
+  status.className = "status"
+  const t0 = performance.now()
+  try {
+    busy("Het Sett-model laden…")
+    await modelReady
+    const step = (t) => ((status.textContent = t), busy(t))
+    const r = await buildHome(picked, {
+      size: +$("size").value, sett: $("optSett").checked, panels: $("optPanels").checked, trees: $("optTrees").checked, neighbours: $("optNeighbours").checked,
+    }, step)
+    step("De scène klaarzetten…")
+    glbBlob = await core.exportGroupGLB(r.group)
+    if (modelUrl) URL.revokeObjectURL(modelUrl)
+    modelUrl = URL.createObjectURL(glbBlob)
+    info = r.info
+    version++
+    showFacts(r.info)
+    $("placeholder").style.display = "none"
+    render()
+    status.textContent = "Klaar in " + ((performance.now() - t0) / 1000).toFixed(1) + " s · " + r.info.buildings + " gebouwen, " + r.info.trees + " bomen · " + Math.round(glbBlob.size / 1024) + " KB"
+    window.__homeInfo = r.info
+  } catch (e) {
+    console.error(e)
+    status.className = "status err"
+    status.textContent = "Dat lukte niet: " + (e.message || e)
+  } finally {
+    busy("")
+    $("go").disabled = !picked
+  }
+}
+$("go").addEventListener("click", generate)
+
+function showFacts(i) {
+  const f = []
+  const add = (label, value, wide) => value != null && value !== "" && f.push('<div class="fact' + (wide ? " wide" : "") + '"><small>' + label + "</small><b>" + value + "</b></div>")
+  add("Adres", i.address, true)
+  add("Bouwjaar", i.year)
+  add("Bouwlagen", i.floors)
+  add("Hoogte", i.height != null ? i.height.toFixed(1).replace(".", ",") + " m" : null)
+  add("Grondvlak", i.area != null ? Math.round(i.area) + " m²" : null)
+  add("Dak", i.roof, true)
+  if (i.panels) {
+    const kwp = i.panels * 0.43
+    add("Zonnepanelen", i.panels + " stuks")
+    add("Vermogen", kwp.toFixed(1).replace(".", ",") + " kWp")
+    add("Opbrengst per jaar (indicatie)", "± " + (Math.round((kwp * 900) / 100) * 100).toLocaleString("nl-NL") + " kWh", true)
+  }
+  $("facts").innerHTML = f.join("")
+}
+
+// ---------------------------------------------------------------- the stage
+const fit = () => {
+  const [W, H] = size()
+  stage.style.width = W + "px"
+  stage.style.height = H + "px"
+  const box = $("center").getBoundingClientRect()
+  stage.style.transform = "translate(-50%, -50%) scale(" + Math.min((box.width - 48) / W, (box.height - 72) / H) + ")"
+}
+addEventListener("resize", fit)
+const root = createRoot(scene)
+function render() {
+  if (!modelUrl) return
+  const sky = SKY[st.vibe]
+  root.render(React.createElement(SettHero3D, {
+    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center",
+    zoom: st.zoom, turn: st.turn, tilt: st.tilt, panX: st.panX, panY: st.panY,
+    motion: st.motion, motionAmount: 1, grain: 0.15, scrim: 0, bottomFade: 0.3, fadeColor: "#060C1A",
+    skyTop: sky ? sky[0] : undefined, skyHorizon: sky ? sky[1] : undefined, flowColor: "#8DFF66", solarColor: "#FFB92B",
+    pixelRatio: SCALE, preserve: true,
+  }))
+}
+
+// ---------------------------------------------------------------- the view
+const ui = { format: $("format"), vibe: $("vibe"), zoom: $("zoom"), turn: $("turn"), tilt: $("tilt"), motion: $("motion") }
+const showValues = () => {
+  $("zoomV").textContent = (+st.zoom).toFixed(2)
+  $("turnV").textContent = st.turn + "°"
+  $("tiltV").textContent = st.tilt + "°"
+}
+const syncUI = () => {
+  for (const [k, el] of Object.entries(ui)) el.type === "checkbox" ? (el.checked = st[k]) : (el.value = st[k])
+  showValues()
+}
+for (const [k, el] of Object.entries(ui)) {
+  el.addEventListener("input", () => {
+    st[k] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value
+    persist()
+    showValues()
+    if (k === "format") fit()
+    render()
+  })
+}
+$("resetView").addEventListener("click", () => {
+  Object.assign(st, { zoom: 1, turn: 0, tilt: 0, panX: 0, panY: 0 })
+  persist()
+  syncUI()
+  render()
+})
+scene.addEventListener("pointerdown", (e) => {
+  if (!modelUrl) return
+  const [W, H] = size()
+  const k = stage.getBoundingClientRect().width / W
+  const sx = e.clientX, sy = e.clientY, p0 = { x: st.panX, y: st.panY }
+  let queued = false
+  scene.classList.add("panning")
+  scene.setPointerCapture(e.pointerId)
+  const move = (m) => {
+    st.panX = p0.x + (m.clientX - sx) / k / W
+    st.panY = p0.y + (m.clientY - sy) / k / H
+    if (!queued) {
+      queued = true
+      requestAnimationFrame(() => ((queued = false), render()))
+    }
+  }
+  const up = () => {
+    scene.classList.remove("panning")
+    scene.removeEventListener("pointermove", move)
+    scene.removeEventListener("pointerup", up)
+    persist()
+  }
+  scene.addEventListener("pointermove", move)
+  scene.addEventListener("pointerup", up)
+})
+
+// ready to save once the scene shows
+setInterval(() => {
+  const gl = scene.querySelector("canvas")
+  const ready = !!gl && gl.parentElement.style.opacity === "1"
+  $("png").disabled = !ready
+  $("glb").disabled = !glbBlob
+  window.__homeReady = ready
+}, 300)
+
+// ---------------------------------------------------------------- exports
+const slug = () => "sett-huis-" + (info?.address || "scene").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
+const download = (blob, name) => {
+  const a = document.createElement("a")
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000)
+}
+const css = (el) => getComputedStyle(el).backgroundImage
+const colorsOf = (s) => s.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}/gi) || []
+function drawBackground(ctx, el, W, H) {
+  const bg = css(el)
+  const lin = bg.slice(bg.indexOf("linear-gradient"))
+  const stops = [...lin.matchAll(/(rgba?\([^)]+\))\s+([\d.]+)%/g)].map((m) => [m[1], +m[2] / 100])
+  const g = ctx.createLinearGradient(0, 0, 0, H)
+  stops.forEach(([c, p]) => g.addColorStop(p, c))
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, W, H)
+  const rad = bg.match(/radial-gradient\(([\d.]+)% ([\d.]+)% at ([\d.]+)% ([\d.]+)%,\s*(rgba?\([^)]+\))/)
+  if (rad) {
+    const [rx, ry, cx, cy] = rad.slice(1, 5).map((n) => +n / 100)
+    ctx.save()
+    ctx.translate(cx * W, cy * H)
+    ctx.scale(1, (ry * H) / (rx * W))
+    const r = rx * W
+    const gr = ctx.createRadialGradient(0, 0, 0, 0, 0, r)
+    gr.addColorStop(0, rad[5])
+    gr.addColorStop(0.7, "rgba(255,255,255,0)")
+    gr.addColorStop(1, "rgba(255,255,255,0)")
+    ctx.fillStyle = gr
+    ctx.fillRect(-r, -r, 2 * r, 2 * r)
+    ctx.restore()
+  }
+}
+function drawFade(ctx, el, W, H) {
+  const h = parseFloat(el.style.height) / 100
+  const c = colorsOf(css(el))
+  const g = ctx.createLinearGradient(0, H, 0, H * (1 - h))
+  g.addColorStop(0, c[0])
+  g.addColorStop(1, c[1] || "rgba(0,0,0,0)")
+  ctx.fillStyle = g
+  ctx.fillRect(0, H * (1 - h), W, H * h)
+}
+$("png").addEventListener("click", () => {
+  const box = scene.firstElementChild
+  const gl = box && box.querySelector("canvas")
+  if (!gl || gl.parentElement.style.opacity !== "1") return ($("exportStatus").textContent = "de scène laadt nog, even wachten…")
+  const [W, H] = size()
+  const out = document.createElement("canvas")
+  out.width = W * SCALE
+  out.height = H * SCALE
+  const ctx = out.getContext("2d")
+  drawBackground(ctx, box, out.width, out.height)
+  ctx.drawImage(gl, 0, 0, out.width, out.height)
+  const fade = box.lastElementChild
+  if (fade && fade !== gl.parentElement) drawFade(ctx, fade, out.width, out.height)
+  out.toBlob((blob) => {
+    download(blob, slug() + "-" + out.width + "x" + out.height + ".png")
+    $("exportStatus").textContent = "PNG opgeslagen (" + out.width + "×" + out.height + ")"
+  }, "image/png")
+})
+$("glb").addEventListener("click", () => {
+  if (!glbBlob) return
+  download(glbBlob, slug() + ".glb")
+  $("exportStatus").textContent = "GLB opgeslagen (" + Math.round(glbBlob.size / 1024) + " KB)"
+})
+
+// ---------------------------------------------------------------- start
+syncUI()
+fit()
+// ?adres=… generates straight away; else the last address is filled in
+const fromUrl = new URLSearchParams(location.search).get("adres")
+let last = null
+try { last = JSON.parse(localStorage.getItem(KEY) || "{}").address } catch {}
+if (fromUrl) {
+  findAddress(fromUrl, 1).then((r) => r[0] && (pick(r[0]), generate()))
+} else if (last && last.x) pick(last)
+</script>
+</body>
+</html>
