@@ -184,8 +184,15 @@ interface Props {
     // free camera: drag to orbit, right-drag (or shift) to pan, scroll to zoom. For the studio's
     // "Jouw huis"; off on the site (the controls are only loaded when it's on)
     orbit?: boolean
+    // orbit mode: a scene loaded again with the same viewKey keeps the viewer's camera
+    viewKey?: string
+    // orbit mode: a click (not a drag) on the scene, with the point it hit
+    onPick?: (p: { x: number; y: number; z: number }) => void
     style?: React.CSSProperties
 }
+
+// orbit mode: the last camera per viewKey, so a rebuilt scene opens where the viewer was
+const VIEWS = new Map<string, { pos: THREE.Vector3; target: THREE.Vector3 }>()
 
 // Framer can hand an unset colour over as its placeholder blue (#09F): treat that as empty
 const pick = (v: string | undefined, d: string) => (!v || /^(#09f|#0099ff|rgba?\(0, ?153, ?255(, ?1)?\))$/i.test(v.trim()) ? d : v)
@@ -249,6 +256,8 @@ export default function SettHero3D(props: Props) {
     const liveRef = useRef(live)
     liveRef.current = live
     const apiRef = useRef<null | { restyle: () => void; reframe: () => void }>(null)
+    const pickRef = useRef(props.onPick)
+    pickRef.current = props.onPick
 
     useEffect(() => {
         const url = props.modelUrl
@@ -542,6 +551,27 @@ export default function SettHero3D(props: Props) {
                         camera.lookAt(target)
                         const c = new OrbitControls(camera, canvas)
                         c.target.copy(target)
+                        const kept = props.viewKey ? VIEWS.get(props.viewKey) : null
+                        if (kept) {
+                            camera.position.copy(kept.pos)
+                            c.target.copy(kept.target)
+                        }
+                        if (props.viewKey) c.addEventListener("change", () => VIEWS.set(props.viewKey!, { pos: camera.position.clone(), target: c.target.clone() }))
+                        // a click (the pointer barely moved) picks a point in the scene
+                        let down: null | { x: number; y: number } = null
+                        canvas.addEventListener("pointerdown", (e) => (down = e.button === 0 ? { x: e.clientX, y: e.clientY } : null))
+                        canvas.addEventListener("pointerup", (e) => {
+                            if (!down || !pickRef.current || !root) return
+                            const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y)
+                            down = null
+                            if (moved > 5) return
+                            const rect = canvas.getBoundingClientRect()
+                            const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
+                            const ray = new THREE.Raycaster()
+                            ray.setFromCamera(ndc, camera)
+                            const hit = ray.intersectObject(root, true).find((h: any) => h.object.visible)
+                            if (hit) pickRef.current({ x: hit.point.x, y: hit.point.y, z: hit.point.z })
+                        })
                         c.enableDamping = true
                         c.dampingFactor = 0.08
                         c.screenSpacePanning = false // pan along the ground
@@ -558,6 +588,8 @@ export default function SettHero3D(props: Props) {
                         canvas.addEventListener("pointerup", () => (canvas.style.cursor = "grab"))
                         c.update()
                         controls = c
+                        // the previous scene's picture can go once this one is drawn
+                        requestAnimationFrame(() => requestAnimationFrame(() => host.querySelectorAll("[data-stale]").forEach((e) => e.remove())))
                     })
             },
             undefined,
@@ -684,6 +716,7 @@ export default function SettHero3D(props: Props) {
         function tick() {
             raf = requestAnimationFrame(tick)
             if (!onScreen || document.hidden || !root) return
+            if (props.orbit && !controls) return // the viewer's camera isn't set up yet
             const now = performance.now()
             // 30 fps is plenty for motion this slow (a steered camera gets every frame)
             if (now - last < (controls ? 0 : 32)) return
@@ -749,6 +782,21 @@ export default function SettHero3D(props: Props) {
             io.disconnect()
             window.removeEventListener("pointermove", onMove)
             if (controls) controls.dispose()
+            // orbit mode: the old picture stays up until the next scene shows (no blank flash)
+            if (props.orbit && host.isConnected && canvas.width) {
+                const snap = document.createElement("canvas")
+                snap.width = canvas.width
+                snap.height = canvas.height
+                try {
+                    snap.getContext("2d")!.drawImage(canvas, 0, 0)
+                    snap.style.cssText = "position:absolute;inset:0;width:100%;height:100%"
+                    snap.dataset.stale = "1"
+                    host.querySelectorAll("[data-stale]").forEach((e) => e.remove())
+                    host.insertBefore(snap, host.firstChild)
+                } catch {
+                    /* nothing to keep */
+                }
+            }
             fadeTex.dispose()
             gl.release(scene, grainScene)
             apiRef.current = null

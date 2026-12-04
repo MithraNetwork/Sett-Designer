@@ -26,6 +26,12 @@
   .hint{ position:absolute; left:50%; bottom:16px; transform:translateX(-50%); display:flex; gap:18px; padding:8px 16px; border-radius:999px; background:rgba(6,12,26,.72); backdrop-filter:blur(8px); color:#C9D0E0; font-size:12px; pointer-events:none; white-space:nowrap; }
   .hint b{ color:#fff; font-weight:600; }
   .hint[hidden]{ display:none; }
+  .hint.placing{ bottom:58px; background:rgba(141,255,102,.92); color:#060C1A; }
+  .hint.placing b{ color:#060C1A; }
+  #tools.off{ opacity:.4; pointer-events:none; }
+  .sub{ margin:2px 4px 0; color:var(--muted); font-size:12px; min-height:16px; }
+  .sub.err{ color:#FFB4A8; }
+  button.b.place.on{ background:var(--lime); color:#060C1A; border-color:var(--lime); font-weight:700; }
   @media (max-width:1300px){ .hint span:last-child{ display:none; } }
   /* the empty stage and the busy one */
   .placeholder{ position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); padding:40px; }
@@ -89,16 +95,30 @@
         <option value="45">Groot · 90 × 90 m</option>
       </select>
     </div>
-    <label class="check"><input id="optSett" type="checkbox" checked> Sett, laadpaal en auto</label>
-    <label class="check"><input id="optPanels" type="checkbox" checked> Zonnepanelen op het dak</label>
     <label class="check"><input id="optTrees" type="checkbox" checked> Bomen</label>
     <label class="check"><input id="optNeighbours" type="checkbox" checked> De buren</label>
     <div class="gen"><button class="b main" id="go" disabled>Genereer mijn huis</button></div>
     <div class="status" id="status"></div>
 
+    <div id="tools" class="off">
+      <h3>Zonnepanelen</h3>
+      <div class="row"><input id="panels" type="range" min="0" max="0" step="1" value="0"><output id="panelsV" style="width:64px">0</output></div>
+      <div class="sub" id="panelsMax"></div>
+
+      <h3>De Sett</h3>
+      <label class="check"><input id="optSett" type="checkbox" checked> Sett, laadpaal en auto</label>
+      <button class="b wide place" id="place">Plaats de Sett op het raster</button>
+      <div class="btns">
+        <button class="b" id="rotL" title="Een kwartslag linksom">↺ Draai</button>
+        <button class="b" id="rotR" title="Een kwartslag rechtsom">↻ Draai</button>
+        <button class="b" id="auto" title="De studio kiest de plek">Automatisch</button>
+      </div>
+      <div class="sub" id="settNote"></div>
+    </div>
+
     <h3>Het huis</h3>
     <div class="facts" id="facts"><div class="fact wide"><small>Nog geen huis</small><b>Kies een adres</b></div></div>
-    <p class="note">Gebouwen uit de <a href="https://3dbag.nl" target="_blank" rel="noopener">3DBAG</a> (TU Delft), de omgeving uit de BGT en het adres uit de BAG, via <a href="https://www.pdok.nl" target="_blank" rel="noopener">PDOK</a>. De ramen, de deur en de panelen zijn een schatting; de Sett komt op de beste plek voor het huis.</p>
+    <p class="note">Gebouwen uit de <a href="https://3dbag.nl" target="_blank" rel="noopener">3DBAG</a> (TU Delft), de omgeving uit de BGT en het adres uit de BAG, via <a href="https://www.pdok.nl" target="_blank" rel="noopener">PDOK</a>. De ramen, de deur en de plek van de panelen zijn een schatting.</p>
   </aside>
   <main class="center" id="center">
     <div class="stage" id="stage">
@@ -106,6 +126,7 @@
       <div class="placeholder" id="placeholder"><div><b>Jouw huis als Sett-scène</b><span>Typ links een adres en klik op Genereer.</span></div></div>
       <div class="busy" id="busy"><div><i></i><span id="busyText">Bezig…</span></div></div>
     </div>
+    <div class="hint placing" id="placeHint" hidden><span><b>Klik op een vak</b> om de Sett daar neer te zetten</span><span><b>Esc</b> klaar</span></div>
     <div class="hint" id="hint" hidden><span><b>Slepen</b> draaien</span><span><b>Rechts slepen</b> of <b>shift</b> schuiven</span><span><b>Scrollen</b> zoomen</span><span><b>Pijltjes</b> schuiven</span></div>
   </main>
   <aside class="right">
@@ -137,7 +158,7 @@
 import React from "https://esm.sh/react@18.3.1"
 import { createRoot } from "https://esm.sh/react-dom@18.3.1/client"
 import SettHero3D from "./lib/SettHero3D.js"
-import { findAddress, buildHome } from "./home.js"
+import { findAddress, buildHome, cellCentre } from "./home.js"
 import * as core from "./core.js"
 
 const SCALE = 2
@@ -147,6 +168,9 @@ const KEY = "sett-studio:home"
 const VIEW0 = { vibe: "zonnig", motion: true }
 const SKY = { blauwUur: ["#060C1A", "#1F0748"], zonnig: ["#4A99F1", "#FCF0D7"] }
 let st = { ...VIEW0 }, picked = null, modelUrl = null, glbBlob = null, version = 0, info = null
+// what you set for this home: the panels (null: the studio's pick), the Sett's cell and turn
+// (null: the best spot), and whether the placing grid shows
+let made = { panels: null, settAt: null, rot: 0, placing: false }, result = null, built = null
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}").view || {}) } catch {}
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ view: st, address: picked })) } catch {} }
 
@@ -208,29 +232,45 @@ const busy = (t) => {
   $("busy").classList.toggle("on", !!t)
   if (t) $("busyText").textContent = t
 }
+// a new address (or the Generate button): the studio's own picks again, a fresh camera
 async function generate() {
   if (!picked) return
+  made = { panels: null, settAt: null, rot: 0, placing: false }
+  version++
+  await build(true)
+}
+// the same home again, with what you've set: quick (the data is kept), the camera stays
+let running = false, again = false
+async function build(fresh = false) {
+  if (!picked) return
+  if (running) return (again = true)
+  running = true
   $("go").disabled = true
   status.className = "status"
   const t0 = performance.now()
   try {
-    busy("Het Sett-model laden…")
+    if (fresh) busy("Het Sett-model laden…")
     await modelReady
-    const step = (t) => ((status.textContent = t), busy(t))
+    const step = (t) => ((status.textContent = t), fresh && busy(t))
     const r = await buildHome(picked, {
-      size: +$("size").value, sett: $("optSett").checked, panels: $("optPanels").checked, trees: $("optTrees").checked, neighbours: $("optNeighbours").checked,
+      size: +$("size").value, sett: $("optSett").checked, trees: $("optTrees").checked, neighbours: $("optNeighbours").checked,
+      panels: made.panels, settAt: made.settAt ? { ...made.settAt, rot: made.rot } : null, grid: made.placing,
     }, step)
     step("De scène klaarzetten…")
     glbBlob = await core.exportGroupGLB(r.group)
     if (modelUrl) URL.revokeObjectURL(modelUrl)
     modelUrl = URL.createObjectURL(glbBlob)
+    result = r
     info = r.info
-    version++
-    showFacts(r.info)
+    built = picked
+    if (info.sett) made.rot = info.sett.rot
+    showFacts(info)
+    showTools()
     $("placeholder").style.display = "none"
     render()
-    status.textContent = "Klaar in " + ((performance.now() - t0) / 1000).toFixed(1) + " s · " + r.info.buildings + " gebouwen, " + r.info.trees + " bomen · " + Math.round(glbBlob.size / 1024) + " KB"
-    window.__homeInfo = r.info
+    const secs = ((performance.now() - t0) / 1000).toFixed(1)
+    status.textContent = fresh ? "Klaar in " + secs + " s · " + info.buildings + " gebouwen, " + info.trees + " bomen · " + Math.round(glbBlob.size / 1024) + " KB" : "Bijgewerkt in " + secs + " s"
+    window.__homeInfo = info
   } catch (e) {
     console.error(e)
     status.className = "status err"
@@ -238,6 +278,8 @@ async function generate() {
   } finally {
     busy("")
     $("go").disabled = !picked
+    running = false
+    if (again) (again = false), build()
   }
 }
 $("go").addEventListener("click", generate)
@@ -260,13 +302,74 @@ function showFacts(i) {
   $("facts").innerHTML = f.join("")
 }
 
+// ---------------------------------------------------------------- panels and the Sett
+function showTools() {
+  $("tools").classList.toggle("off", !info)
+  if (!info) return
+  const pn = $("panels")
+  pn.max = info.maxPanels
+  pn.value = info.panels
+  $("panelsV").textContent = info.panels + " stuks"
+  $("panelsMax").textContent = info.maxPanels ? "Er passen er maximaal " + info.maxPanels + " op het dak." : "Op dit dak past geen paneel."
+  pn.disabled = !info.maxPanels
+  const hasSett = $("optSett").checked
+  ;["place", "rotL", "rotR", "auto"].forEach((id) => ($(id).disabled = !hasSett))
+  $("place").classList.toggle("on", made.placing)
+  $("place").textContent = made.placing ? "Klaar met plaatsen" : "Plaats de Sett op het raster"
+  $("placeHint").hidden = !made.placing
+  const note = $("settNote")
+  note.className = "sub"
+  note.textContent = !hasSett ? "" : made.settAt ? "Op het vak dat je koos" + (made.rot ? ", " + made.rot * 90 + "° gedraaid" : "") + "." : "De studio koos de plek; zet hem zelf neer met het raster."
+  if (info.sett && info.sett.note) (note.className = "sub err"), (note.textContent = info.sett.note)
+}
+$("panels").addEventListener("input", (e) => ($("panelsV").textContent = e.target.value + " stuks"))
+$("panels").addEventListener("change", (e) => {
+  made.panels = +e.target.value
+  build()
+})
+$("place").addEventListener("click", () => {
+  made.placing = !made.placing
+  showTools()
+  build()
+})
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && made.placing && document.activeElement !== q) (made.placing = false), showTools(), build()
+})
+const turn = (d) => {
+  if (!info || !info.sett) return
+  const rot = (((made.rot + d) % 4) + 4) % 4
+  const at = made.settAt || { x: info.sett.x, z: info.sett.z }
+  const why = result.check(at.x, at.z, rot)
+  if (why) return ($("settNote").className = "sub err"), ($("settNote").textContent = "Zo gedraaid past hij hier niet.")
+  made.settAt = { x: at.x, z: at.z }
+  made.rot = rot
+  build()
+}
+$("rotL").addEventListener("click", () => turn(1))
+$("rotR").addEventListener("click", () => turn(-1))
+$("auto").addEventListener("click", () => {
+  made.settAt = null
+  made.rot = 0
+  build()
+})
+// a click in the scene while placing: that cell, if the Sett fits there
+function onPick(p) {
+  if (!made.placing || !result) return
+  const x = cellCentre(p.x), z = cellCentre(p.z)
+  const why = result.check(x, z, made.rot)
+  if (why) return ($("settNote").className = "sub err"), ($("settNote").textContent = why)
+  made.settAt = { x, z }
+  build()
+}
+;["optSett", "optTrees", "optNeighbours", "size"].forEach((id) => $(id).addEventListener("change", () => info && build()))
+
 // ---------------------------------------------------------------- the stage
 const root = createRoot(scene)
 function render() {
   if (!modelUrl) return
   const sky = SKY[st.vibe]
   root.render(React.createElement(SettHero3D, {
-    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center", orbit: true,
+    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center", orbit: true, viewKey: "home:" + version, onPick,
     motion: st.motion, motionAmount: 1, grain: 0.15, scrim: 0, bottomFade: 0, fadeColor: "#060C1A",
     skyTop: sky ? sky[0] : undefined, skyHorizon: sky ? sky[1] : undefined, flowColor: "#8DFF66", solarColor: "#FFB92B",
     pixelRatio: SCALE, preserve: true,
@@ -295,7 +398,7 @@ $("resetView").addEventListener("click", () => {
 
 // ready to save once the scene shows
 setInterval(() => {
-  const gl = scene.querySelector("canvas")
+  const gl = scene.querySelector("canvas:not([data-stale])")
   const ready = !!gl && gl.parentElement.style.opacity === "1"
   $("png").disabled = !ready
   $("glb").disabled = !glbBlob
@@ -349,7 +452,7 @@ function drawFade(ctx, el, W, H) {
 }
 $("png").addEventListener("click", () => {
   const box = scene.firstElementChild
-  const gl = box && box.querySelector("canvas")
+  const gl = box && box.querySelector("canvas:not([data-stale])")
   if (!gl || gl.parentElement.style.opacity !== "1") return ($("exportStatus").textContent = "de scène laadt nog, even wachten…")
   const out = document.createElement("canvas")
   out.width = gl.width
