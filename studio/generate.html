@@ -106,6 +106,11 @@
       <div class="sub" id="panelsMax"></div>
       <button class="b wide place" id="editPanels">Panelen zelf leggen</button>
 
+      <h3>Ramen en deur</h3>
+      <button class="b wide place" id="editOpenings">Ramen en deur aanpassen</button>
+      <div class="btns"><button class="b" id="openingsReset">Standaard</button></div>
+      <div class="sub" id="openingsNote"></div>
+
       <h3>De Sett</h3>
       <label class="check"><input id="optSett" type="checkbox" checked> Sett, laadpaal en auto</label>
       <button class="b wide place" id="place">Plaats de Sett op het raster</button>
@@ -172,7 +177,7 @@ let st = { ...VIEW0 }, picked = null, modelUrl = null, glbBlob = null, version =
 // what you set for this home: the panels (null: the studio's pick), the Sett's cell and turn
 // (null: the best spot), and whether the placing grid shows
 // mode: null, "sett" (placing it on the grid) or "panels" (laying them by hand)
-let made = { panels: null, panelSlots: null, settAt: null, rot: 0, mode: null }, result = null, built = null
+let made = { panels: null, panelSlots: null, openings: {}, settAt: null, rot: 0, mode: null }, result = null, built = null
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}").view || {}) } catch {}
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ view: st, address: picked })) } catch {} }
 
@@ -237,7 +242,7 @@ const busy = (t) => {
 // a new address (or the Generate button): the studio's own picks again, a fresh camera
 async function generate() {
   if (!picked) return
-  made = { panels: null, panelSlots: null, settAt: null, rot: 0, mode: null }
+  made = { panels: null, panelSlots: null, openings: {}, settAt: null, rot: 0, mode: null }
   version++
   await build(true)
 }
@@ -256,7 +261,7 @@ async function build(fresh = false) {
     const step = (t) => ((status.textContent = t), fresh && busy(t))
     const r = await buildHome(picked, {
       size: +$("size").value, sett: $("optSett").checked, trees: $("optTrees").checked, neighbours: $("optNeighbours").checked,
-      panels: made.panels, panelSlots: made.panelSlots, panelsHidden: made.mode === "panels",
+      panels: made.panels, panelSlots: made.panelSlots, panelsHidden: made.mode === "panels", openings: made.openings,
       settAt: made.settAt ? { ...made.settAt, rot: made.rot } : null, grid: made.mode === "sett",
     }, step)
     step("De scène klaarzetten…")
@@ -329,10 +334,16 @@ function showTools() {
   ;["place", "rotL", "rotR", "auto"].forEach((id) => ($(id).disabled = !hasSett))
   $("place").classList.toggle("on", made.mode === "sett")
   $("place").textContent = made.mode === "sett" ? "Klaar met plaatsen" : "Plaats de Sett op het raster"
+  $("editOpenings").classList.toggle("on", made.mode === "openings")
+  $("editOpenings").textContent = made.mode === "openings" ? "Klaar met ramen en deur" : "Ramen en deur aanpassen"
+  $("editOpenings").disabled = !info.openings.length
+  const changed = Object.keys(made.openings).length
+  $("openingsReset").disabled = !changed
+  $("openingsNote").textContent = !info.openings.length ? "Geen plekken voor ramen gevonden." : made.mode === "openings" ? "Klik op een raam of een leeg vak: raam → deur → dicht. Een deur kan alleen beneden." : changed ? changed + " " + (changed === 1 ? "plek" : "plekken") + " aangepast." : ""
   $("editPanels").classList.toggle("on", made.mode === "panels")
   $("editPanels").textContent = made.mode === "panels" ? "Klaar met panelen" : "Panelen zelf leggen"
   $("placeHint").hidden = !made.mode
-  $("placeText").innerHTML = made.mode === "sett" ? "<b>Klik</b> om de Sett op het groene vlak te zetten" : made.mode === "panels" ? "<b>Klik</b> op een vak: paneel erop of eraf · <b>sleep</b> een paneel naar een ander vak" : ""
+  $("placeText").innerHTML = made.mode === "openings" ? "<b>Klik</b> op een raam of een leeg vak: raam → deur → dicht" : made.mode === "sett" ? "<b>Klik</b> om de Sett op het groene vlak te zetten" : made.mode === "panels" ? "<b>Klik</b> op een vak: paneel erop of eraf · <b>sleep</b> een paneel naar een ander vak" : ""
   const note = $("settNote")
   note.className = "sub"
   note.textContent = !hasSett ? "" : made.settAt ? "Op de plek die je koos" + (made.rot ? ", " + made.rot * 90 + "° gedraaid" : "") + "." : "De studio koos de plek; zet hem zelf neer met het raster."
@@ -349,6 +360,11 @@ function setMode(m) {
 }
 $("place").addEventListener("click", () => setMode("sett"))
 $("editPanels").addEventListener("click", () => setMode("panels"))
+$("editOpenings").addEventListener("click", () => setMode("openings"))
+$("openingsReset").addEventListener("click", () => {
+  made.openings = {}
+  build()
+})
 addEventListener("keydown", (e) => {
   if (e.key === "Escape" && made.mode && document.activeElement !== q) setMode(made.mode)
 })
@@ -382,6 +398,13 @@ function drawMarks() {
       if (to) out.push({ m: lifted(sl.box, 0.6), color: drag ? "#1E2235" : "#8DFF66", opacity: drag ? 0.9 : 0.75 })
     }
   }
+  if (info && made.mode === "openings") {
+    for (const op of info.openings) {
+      const on = hover && hover.id === op.id
+      if (op.type === "none") out.push({ m: op.win, color: "#FFFFFF", opacity: on ? 0.6 : 0.4 })
+      if (on) out.push({ m: op.type === "door" ? op.door : op.win, color: "#8DFF66", opacity: 0.55 })
+    }
+  }
   if (info && made.mode === "sett" && result) {
     if (info.sett) {
       const b = settBlock(info.sett.x, info.sett.z, made.rot)
@@ -403,8 +426,24 @@ function slotAt(p) {
   return best
 }
 const keepOrder = (set) => info.slots.filter((x) => set.has(x.id)).map((x) => x.id)
+// the window place nearest to a point on the walls
+function openingAt(p) {
+  if (!p || !info) return null
+  let best = null, bd = 150
+  for (const op of info.openings) {
+    const d = Math.hypot(op.center[0] - p.x, op.center[1] - p.y, op.center[2] - p.z)
+    if (d < bd) (bd = d), (best = op)
+  }
+  // a door reaches down: a point low on the door counts too
+  if (!best) for (const op of info.openings) if (op.type === "door" && Math.hypot(op.center[0] - p.x, op.center[2] - p.z) < 70 && p.y < op.center[1] + 80) best = op
+  return best
+}
 function onHover(p) {
-  if (made.mode === "panels") {
+  if (made.mode === "openings") {
+    const op = openingAt(p)
+    if ((op && op.id) === (hover && hover.id)) return
+    hover = op
+  } else if (made.mode === "panels") {
     const sl = slotAt(p)
     if ((sl && sl.id) === (hover && hover.id)) return
     hover = sl
@@ -419,6 +458,15 @@ function onHover(p) {
   drawMarks()
 }
 function onPick(p) {
+  if (made.mode === "openings") {
+    const op = openingAt(p)
+    if (!op) return
+    // raam → deur → dicht → raam (upstairs: raam → dicht)
+    const next = op.type === "window" ? (op.f === 0 ? "door" : "none") : op.type === "door" ? "none" : "window"
+    made.openings = { ...made.openings, [op.id]: next }
+    hover = null
+    return build()
+  }
   if (made.mode === "sett" && result) {
     const b = settBlock(p.x, p.z, made.rot)
     const why = result.check(b.x, b.z, made.rot)

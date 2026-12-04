@@ -527,12 +527,11 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
                 }
                 if (hits && hits / n >= 0.4) party.push(pl)
             }
-            for (const ring of outer) {
+            outer.forEach((ring, wi) => {
                 const pl = planeOf(ring)
-                const skip = pl && party.some((q) => q.nh.dot(pl.nh) > 0.94 && Math.abs(q.d - pl.d) < 150)
-                if (skip) continue
-                wallWindows(b, ring, wins, isHome)
-            }
+                if (pl && party.some((q) => q.nh.dot(pl.nh) > 0.94 && Math.abs(q.d - pl.d) < 150)) return
+                wallWindows(b, ring, wins, isHome, wi)
+            })
         } else {
             // a block from its footprint
             for (const p of b.fp) {
@@ -568,7 +567,7 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     }
 
     // windows on one wall: rows per floor, evenly spaced, where they fit the wall
-    function wallWindows(b, ring, out, isHome) {
+    function wallWindows(b, ring, out, isHome, wi = 0) {
         const n = newell(ring)
         if (Math.abs(n.y) > 0.25) return
         const nh = new THREE.Vector3(n.x, 0, n.z).normalize()
@@ -596,7 +595,8 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
                 const c = new THREE.Vector3().addScaledVector(u, uc).addScaledVector(nh, d0 + 2)
                 c.y = vc
                 if (blocked(c.x + nh.x * 50, c.z + nh.z * 50, vc, b)) continue
-                out.push([w, h, 8, basis(c, u, up, nh), { f, uc, ring }])
+                // its id stays the same for this home: wall, floor, column
+                out.push([w, h, 8, basis(c, u, up, nh), { f, uc, ring, id: wi + ":" + f + ":" + i, c, u, nh, d0, w, h }])
             }
         }
     }
@@ -693,25 +693,54 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
     const homeBox = new THREE.Box3()
     lift.children.filter((c) => c.name === "home").forEach((c) => homeBox.expandByObject(c))
     const zFront = frontWall ? -frontWall.d0 : homeBox.min.z
-    let door = null
-    let doorAt = null
+    // the openings: every window place is a slot that holds a window, the door or nothing.
+    // The door goes on the street wall's ground floor, in the slot a little right of its
+    // middle; what you set (opts.openings: { id: "window" | "door" | "none" }) wins
+    const UP = new THREE.Vector3(0, 1, 0)
+    const openings = homeWins.map((w) => ({ w, m: w[4], id: w[4].id, f: w[4].f, type: "window" }))
+    let freeDoor = null
     if (frontWall) {
-        const { u, nh, d0, ub } = frontWall
-        const uc = (ub[0] + ub[2]) / 2 + Math.min(120, (ub[2] - ub[0]) / 4)
-        const c = new THREE.Vector3().addScaledVector(u, uc).addScaledVector(nh, d0 + 3)
+        const { ub, ring } = frontWall
+        const want = (ub[0] + ub[2]) / 2 + Math.min(120, (ub[2] - ub[0]) / 4)
+        let best = null
+        for (const op of openings) if (op.f === 0 && op.m.ring === ring && (!best || Math.abs(op.m.uc - want) < Math.abs(best.m.uc - want))) best = op
+        if (best) best.type = "door"
+        // a street wall too narrow for a slot still gets its door
+        else freeDoor = { ...frontWall, uc: want }
+    }
+    const asked = o.openings || {}
+    for (const op of openings) {
+        if (asked[op.id]) op.type = asked[op.id]
+        if (op.type === "door" && op.f > 0) op.type = "window" // doors only downstairs
+    }
+    const doorBox = (m) => {
+        const c = new THREE.Vector3().addScaledVector(m.u, m.uc).addScaledVector(m.nh, m.d0 + 3)
         c.y = 110
-        const dm = boxesMesh([[100, 220, 10, basis(c, u, new THREE.Vector3(0, 1, 0), nh)]], LOOK.door)
-        lift.children.find((c2) => c2.name === "home").add(dm)
-        door = new THREE.Vector3(c.x, 0, c.z)
-        doorAt = { ring: frontWall.ring, uc }
+        return basis(c, m.u, UP, m.nh)
     }
-    // the home's windows, but none where the door is
-    {
-        const keep = homeWins.filter((w) => !(doorAt && w[4].ring === doorAt.ring && w[4].f === 0 && Math.abs(w[4].uc - doorAt.uc) < 150))
-        const wm = boxesMesh(keep, LOOK.windows)
-        if (wm) lift.children.find((c2) => c2.name === "home").add(wm)
-        homeInfo.windows = keep.length
-    }
+    const homeG = lift.children.find((c2) => c2.name === "home")
+    const doors = openings.filter((op) => op.type === "door").map((op) => ({ m: doorBox(op.m), at: op.m }))
+    if (freeDoor) doors.push({ m: doorBox(freeDoor), at: freeDoor })
+    if (doors.length) homeG.add(boxesMesh(doors.map((d) => [100, 220, 10, d.m]), LOOK.door))
+    const wm = boxesMesh(openings.filter((op) => op.type === "window").map((op) => op.w), LOOK.windows)
+    if (wm) homeG.add(wm)
+    homeInfo.windows = openings.filter((op) => op.type === "window").length
+    // the door the energy goes to: the one on the street wall, else the first
+    const main = doors.find((d) => frontWall && d.at.ring === frontWall.ring) || doors[0]
+    const door = main ? new THREE.Vector3().addScaledVector(main.at.u, main.at.uc).addScaledVector(main.at.nh, main.at.d0) : null
+    const doorN = main ? main.at.nh.clone() : null
+    // for the editor: each slot's place, and a box the size of a window and of a door there
+    const LIFTW = new THREE.Matrix4().makeTranslation(0, BASE + 10, 0)
+    homeInfo.openings = openings.map((op) => {
+        const m = op.m
+        const c = new THREE.Vector3().addScaledVector(m.u, m.uc).addScaledVector(m.nh, m.d0 + 6)
+        c.y = m.c.y
+        const win = basis(c, m.u, UP, m.nh).premultiply(LIFTW).multiply(new THREE.Matrix4().makeScale(m.w + 10, m.h + 10, 8))
+        const dc = c.clone()
+        dc.y = 110
+        const dr = basis(dc, m.u, UP, m.nh).premultiply(LIFTW).multiply(new THREE.Matrix4().makeScale(110, 230, 8))
+        return { id: op.id, type: op.type, f: op.f, center: c.clone().add(new THREE.Vector3(0, BASE + 10, 0)).toArray(), win: win.toArray(), door: dr.toArray() }
+    })
 
     // ---- the Sett, its pole and the car: where asked, else the best spot in front of the home
     // what lies at a point: a building, or the kind of ground (null outside the diorama)
@@ -779,7 +808,8 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
         }
         if (door) {
             const out = bat.clone().add(R3(84, 0, 0))
-            const run = [bat, new THREE.Vector3(bat.x, 8, bat.z), new THREE.Vector3(out.x, 8, out.z), new THREE.Vector3(out.x, 8, zFront - 45), new THREE.Vector3(door.x, 8, zFront - 45), new THREE.Vector3(door.x, 8, zFront - 4), new THREE.Vector3(door.x, 22, zFront + 4)]
+            const before = door.clone().addScaledVector(doorN, 45)
+            const run = [bat, new THREE.Vector3(bat.x, 8, bat.z), new THREE.Vector3(out.x, 8, out.z), new THREE.Vector3(out.x, 8, before.z), new THREE.Vector3(before.x, 8, before.z), door.clone().addScaledVector(doorN, 4).setY(8), door.clone().addScaledVector(doorN, -4).setY(22)]
             lift.add(energyLine(dedupe(run), C.green, Object.assign({ name: "energy_flow" }, LINE)))
         }
         lift.add(originDot(bat, "energy_flow"))
@@ -950,6 +980,7 @@ export async function buildHome(addr, opts = {}, onStep = () => {}) {
             maxPanels: homeInfo.maxPanels || 0,
             sett: settAt ? { x: settAt.x, z: settAt.z, rot: settRot, note: settNote } : null,
             slots: homeInfo.slots || [],
+            openings: homeInfo.openings || [],
             panelIds: homeInfo.panelIds || [],
             buildings: kept.length,
             trees: lift.children.filter((c) => /^tree_/.test(c.name)).length,
