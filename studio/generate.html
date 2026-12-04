@@ -104,6 +104,7 @@
       <h3>Zonnepanelen</h3>
       <div class="row"><input id="panels" type="range" min="0" max="0" step="1" value="0"><output id="panelsV" style="width:64px">0</output></div>
       <div class="sub" id="panelsMax"></div>
+      <button class="b wide place" id="editPanels">Panelen zelf leggen</button>
 
       <h3>De Sett</h3>
       <label class="check"><input id="optSett" type="checkbox" checked> Sett, laadpaal en auto</label>
@@ -126,7 +127,7 @@
       <div class="placeholder" id="placeholder"><div><b>Jouw huis als Sett-scène</b><span>Typ links een adres en klik op Genereer.</span></div></div>
       <div class="busy" id="busy"><div><i></i><span id="busyText">Bezig…</span></div></div>
     </div>
-    <div class="hint placing" id="placeHint" hidden><span><b>Klik op een vak</b> om de Sett daar neer te zetten</span><span><b>Esc</b> klaar</span></div>
+    <div class="hint placing" id="placeHint" hidden><span id="placeText"></span><span><b>Esc</b> klaar</span></div>
     <div class="hint" id="hint" hidden><span><b>Slepen</b> draaien</span><span><b>Rechts slepen</b> of <b>shift</b> schuiven</span><span><b>Scrollen</b> zoomen</span><span><b>Pijltjes</b> schuiven</span></div>
   </main>
   <aside class="right">
@@ -158,7 +159,7 @@
 import React from "https://esm.sh/react@18.3.1"
 import { createRoot } from "https://esm.sh/react-dom@18.3.1/client"
 import SettHero3D from "./lib/SettHero3D.js"
-import { findAddress, buildHome, cellCentre } from "./home.js"
+import { findAddress, buildHome, settBlock } from "./home.js"
 import * as core from "./core.js"
 
 const SCALE = 2
@@ -170,7 +171,8 @@ const SKY = { blauwUur: ["#060C1A", "#1F0748"], zonnig: ["#4A99F1", "#FCF0D7"] }
 let st = { ...VIEW0 }, picked = null, modelUrl = null, glbBlob = null, version = 0, info = null
 // what you set for this home: the panels (null: the studio's pick), the Sett's cell and turn
 // (null: the best spot), and whether the placing grid shows
-let made = { panels: null, settAt: null, rot: 0, placing: false }, result = null, built = null
+// mode: null, "sett" (placing it on the grid) or "panels" (laying them by hand)
+let made = { panels: null, panelSlots: null, settAt: null, rot: 0, mode: null }, result = null, built = null
 try { Object.assign(st, JSON.parse(localStorage.getItem(KEY) || "{}").view || {}) } catch {}
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify({ view: st, address: picked })) } catch {} }
 
@@ -235,7 +237,7 @@ const busy = (t) => {
 // a new address (or the Generate button): the studio's own picks again, a fresh camera
 async function generate() {
   if (!picked) return
-  made = { panels: null, settAt: null, rot: 0, placing: false }
+  made = { panels: null, panelSlots: null, settAt: null, rot: 0, mode: null }
   version++
   await build(true)
 }
@@ -254,7 +256,8 @@ async function build(fresh = false) {
     const step = (t) => ((status.textContent = t), fresh && busy(t))
     const r = await buildHome(picked, {
       size: +$("size").value, sett: $("optSett").checked, trees: $("optTrees").checked, neighbours: $("optNeighbours").checked,
-      panels: made.panels, settAt: made.settAt ? { ...made.settAt, rot: made.rot } : null, grid: made.placing,
+      panels: made.panels, panelSlots: made.panelSlots, panelsHidden: made.mode === "panels",
+      settAt: made.settAt ? { ...made.settAt, rot: made.rot } : null, grid: made.mode === "sett",
     }, step)
     step("De scène klaarzetten…")
     glbBlob = await core.exportGroupGLB(r.group)
@@ -303,6 +306,15 @@ function showFacts(i) {
 }
 
 // ---------------------------------------------------------------- panels and the Sett
+const M4 = core.THREE.Matrix4
+// the panels in use: the slots you chose, else the studio's
+const inUse = () => new Set(made.panelSlots ?? info?.panelIds ?? [])
+const setCount = (n) => {
+  info.panels = n
+  $("panels").value = n
+  $("panelsV").textContent = n + " stuks"
+  showFacts(info)
+}
 function showTools() {
   $("tools").classList.toggle("off", !info)
   if (!info) return
@@ -312,36 +324,149 @@ function showTools() {
   $("panelsV").textContent = info.panels + " stuks"
   $("panelsMax").textContent = info.maxPanels ? "Er passen er maximaal " + info.maxPanels + " op het dak." : "Op dit dak past geen paneel."
   pn.disabled = !info.maxPanels
+  $("editPanels").disabled = !info.maxPanels
   const hasSett = $("optSett").checked
   ;["place", "rotL", "rotR", "auto"].forEach((id) => ($(id).disabled = !hasSett))
-  $("place").classList.toggle("on", made.placing)
-  $("place").textContent = made.placing ? "Klaar met plaatsen" : "Plaats de Sett op het raster"
-  $("placeHint").hidden = !made.placing
+  $("place").classList.toggle("on", made.mode === "sett")
+  $("place").textContent = made.mode === "sett" ? "Klaar met plaatsen" : "Plaats de Sett op het raster"
+  $("editPanels").classList.toggle("on", made.mode === "panels")
+  $("editPanels").textContent = made.mode === "panels" ? "Klaar met panelen" : "Panelen zelf leggen"
+  $("placeHint").hidden = !made.mode
+  $("placeText").innerHTML = made.mode === "sett" ? "<b>Klik</b> om de Sett op het groene vlak te zetten" : made.mode === "panels" ? "<b>Klik</b> op een vak: paneel erop of eraf · <b>sleep</b> een paneel naar een ander vak" : ""
   const note = $("settNote")
   note.className = "sub"
-  note.textContent = !hasSett ? "" : made.settAt ? "Op het vak dat je koos" + (made.rot ? ", " + made.rot * 90 + "° gedraaid" : "") + "." : "De studio koos de plek; zet hem zelf neer met het raster."
+  note.textContent = !hasSett ? "" : made.settAt ? "Op de plek die je koos" + (made.rot ? ", " + made.rot * 90 + "° gedraaid" : "") + "." : "De studio koos de plek; zet hem zelf neer met het raster."
   if (info.sett && info.sett.note) (note.className = "sub err"), (note.textContent = info.sett.note)
+  drawMarks()
 }
-$("panels").addEventListener("input", (e) => ($("panelsV").textContent = e.target.value + " stuks"))
-$("panels").addEventListener("change", (e) => {
-  made.panels = +e.target.value
-  build()
-})
-$("place").addEventListener("click", () => {
-  made.placing = !made.placing
+// one mode at a time; switching rebuilds (the grid on or off, the panels as markings or real)
+function setMode(m) {
+  made.mode = made.mode === m ? null : m
+  hover = null
+  drag = null
   showTools()
   build()
-})
+}
+$("place").addEventListener("click", () => setMode("sett"))
+$("editPanels").addEventListener("click", () => setMode("panels"))
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && made.placing && document.activeElement !== q) (made.placing = false), showTools(), build()
+  if (e.key === "Escape" && made.mode && document.activeElement !== q) setMode(made.mode)
 })
+$("panels").addEventListener("input", (e) => ($("panelsV").textContent = e.target.value + " stuks"))
+$("panels").addEventListener("change", (e) => {
+  const n = +e.target.value
+  made.panels = n
+  made.panelSlots = null
+  // while laying them by hand: the first n slots, at once
+  if (made.mode === "panels") {
+    made.panelSlots = info.slots.slice(0, n).map((x) => x.id)
+    setCount(n)
+    return drawMarks()
+  }
+  build()
+})
+
+// ---- the markings: live in the scene, no rebuild
+let marks = [], hover = null, drag = null
+const flatBox = (x0, z0, x1, z1, y, h = 3) => new M4().makeTranslation((x0 + x1) / 2, y + h / 2, (z0 + z1) / 2).multiply(new M4().makeScale(x1 - x0, h, z1 - z0)).toArray()
+const lifted = (box, up) => new M4().fromArray(box).multiply(new M4().makeTranslation(0, 0, up)).toArray()
+function drawMarks() {
+  const out = []
+  if (info && made.mode === "panels") {
+    const on = inUse()
+    for (const sl of info.slots) {
+      const from = drag && drag.from.id === sl.id
+      const to = (drag ? drag.to : hover) && (drag ? drag.to : hover).id === sl.id
+      if (on.has(sl.id) && !from) out.push({ m: sl.box, color: "#1E2235", opacity: 1 })
+      else out.push({ m: sl.box, color: "#FFFFFF", opacity: 0.38 })
+      if (to) out.push({ m: lifted(sl.box, 0.6), color: drag ? "#1E2235" : "#8DFF66", opacity: drag ? 0.9 : 0.75 })
+    }
+  }
+  if (info && made.mode === "sett" && result) {
+    if (info.sett) {
+      const b = settBlock(info.sett.x, info.sett.z, made.rot)
+      out.push({ m: flatBox(b.x0, b.z0, b.x1, b.z1, result.groundY(b.x, b.z) + 0.5, 2), color: "#8DFF66", opacity: 0.3 })
+    }
+    if (hover) out.push({ m: flatBox(hover.x0, hover.z0, hover.x1, hover.z1, result.groundY(hover.x, hover.z) + 1, 4), color: hover.ok ? "#8DFF66" : "#FF6B6B", opacity: 0.6 })
+  }
+  marks = out
+  render()
+}
+// the slot nearest to a point on the roof
+function slotAt(p) {
+  if (!p || !info) return null
+  let best = null, bd = 140
+  for (const sl of info.slots) {
+    const d = Math.hypot(sl.center[0] - p.x, sl.center[1] - p.y, sl.center[2] - p.z)
+    if (d < bd) (bd = d), (best = sl)
+  }
+  return best
+}
+const keepOrder = (set) => info.slots.filter((x) => set.has(x.id)).map((x) => x.id)
+function onHover(p) {
+  if (made.mode === "panels") {
+    const sl = slotAt(p)
+    if ((sl && sl.id) === (hover && hover.id)) return
+    hover = sl
+  } else if (made.mode === "sett") {
+    if (!p) hover = null
+    else {
+      const b = settBlock(p.x, p.z, made.rot)
+      if (hover && hover.x === b.x && hover.z === b.z) return
+      hover = { ...b, ok: !result.check(b.x, b.z, made.rot) }
+    }
+  } else return
+  drawMarks()
+}
+function onPick(p) {
+  if (made.mode === "sett" && result) {
+    const b = settBlock(p.x, p.z, made.rot)
+    const why = result.check(b.x, b.z, made.rot)
+    if (why) return ($("settNote").className = "sub err"), ($("settNote").textContent = why)
+    made.settAt = { x: b.x, z: b.z }
+    build()
+  } else if (made.mode === "panels") {
+    const sl = slotAt(p)
+    if (!sl) return
+    const on = inUse()
+    on.has(sl.id) ? on.delete(sl.id) : on.add(sl.id)
+    made.panelSlots = keepOrder(on)
+    setCount(on.size)
+    drawMarks()
+  }
+}
+// drag a laid panel to an empty slot (a press without moving takes it off)
+function canDrag(p) {
+  if (made.mode !== "panels") return false
+  const sl = slotAt(p)
+  if (!sl || !inUse().has(sl.id)) return false
+  drag = { from: sl, to: sl }
+  return true
+}
+function onDragMove(p) {
+  if (!drag) return
+  const sl = slotAt(p) || drag.from
+  if (sl.id === drag.to.id) return
+  drag.to = sl
+  drawMarks()
+}
+function onDragEnd(p) {
+  if (!drag) return
+  const to = slotAt(p) || drag.to, on = inUse()
+  if (to.id === drag.from.id) on.delete(to.id)
+  else if (!on.has(to.id)) on.delete(drag.from.id), on.add(to.id)
+  made.panelSlots = keepOrder(on)
+  setCount(on.size)
+  drag = null
+  hover = to
+  drawMarks()
+}
 const turn = (d) => {
   if (!info || !info.sett) return
   const rot = (((made.rot + d) % 4) + 4) % 4
-  const at = made.settAt || { x: info.sett.x, z: info.sett.z }
-  const why = result.check(at.x, at.z, rot)
-  if (why) return ($("settNote").className = "sub err"), ($("settNote").textContent = "Zo gedraaid past hij hier niet.")
-  made.settAt = { x: at.x, z: at.z }
+  const b = settBlock(info.sett.x, info.sett.z, rot)
+  if (result.check(b.x, b.z, rot)) return ($("settNote").className = "sub err"), ($("settNote").textContent = "Zo gedraaid past hij hier niet.")
+  made.settAt = { x: b.x, z: b.z }
   made.rot = rot
   build()
 }
@@ -352,15 +477,8 @@ $("auto").addEventListener("click", () => {
   made.rot = 0
   build()
 })
-// a click in the scene while placing: that cell, if the Sett fits there
-function onPick(p) {
-  if (!made.placing || !result) return
-  const x = cellCentre(p.x), z = cellCentre(p.z)
-  const why = result.check(x, z, made.rot)
-  if (why) return ($("settNote").className = "sub err"), ($("settNote").textContent = why)
-  made.settAt = { x, z }
-  build()
-}
+// for checking the page from a script
+window.__home = { onPick, onHover, canDrag, onDragMove, onDragEnd, get info() { return info }, get marks() { return marks } }
 ;["optSett", "optTrees", "optNeighbours", "size"].forEach((id) => $(id).addEventListener("change", () => info && build()))
 
 // ---------------------------------------------------------------- the stage
@@ -369,7 +487,8 @@ function render() {
   if (!modelUrl) return
   const sky = SKY[st.vibe]
   root.render(React.createElement(SettHero3D, {
-    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center", orbit: true, viewKey: "home:" + version, onPick,
+    key: "home:" + version, modelUrl, vibe: st.vibe, subject: "center", orbit: true, viewKey: "home:" + version,
+    onPick, onHover, canDrag, onDragMove, onDragEnd, marks,
     motion: st.motion, motionAmount: 1, grain: 0.15, scrim: 0, bottomFade: 0, fadeColor: "#060C1A",
     skyTop: sky ? sky[0] : undefined, skyHorizon: sky ? sky[1] : undefined, flowColor: "#8DFF66", solarColor: "#FFB92B",
     pixelRatio: SCALE, preserve: true,

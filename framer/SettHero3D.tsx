@@ -188,6 +188,15 @@ interface Props {
     viewKey?: string
     // orbit mode: a click (not a drag) on the scene, with the point it hit
     onPick?: (p: { x: number; y: number; z: number }) => void
+    // orbit mode: the point under the pointer as it moves (null: off the scene)
+    onHover?: (p: { x: number; y: number; z: number } | null) => void
+    // orbit mode: a press on a point that returns true here starts a drag (the camera holds still)
+    canDrag?: (p: { x: number; y: number; z: number }) => boolean
+    onDragMove?: (p: { x: number; y: number; z: number } | null) => void
+    onDragEnd?: (p: { x: number; y: number; z: number } | null) => void
+    // orbit mode: live markings over the scene, without reloading it: unit boxes placed by their
+    // matrix (16 numbers, column-major, scale included), in a colour and opacity
+    marks?: { m: number[]; color: string; opacity?: number }[]
     style?: React.CSSProperties
 }
 
@@ -258,6 +267,17 @@ export default function SettHero3D(props: Props) {
     const apiRef = useRef<null | { restyle: () => void; reframe: () => void }>(null)
     const pickRef = useRef(props.onPick)
     pickRef.current = props.onPick
+    const hoverRef = useRef(props.onHover)
+    hoverRef.current = props.onHover
+    const canDragRef = useRef(props.canDrag)
+    canDragRef.current = props.canDrag
+    const dragMoveRef = useRef(props.onDragMove)
+    dragMoveRef.current = props.onDragMove
+    const dragEndRef = useRef(props.onDragEnd)
+    dragEndRef.current = props.onDragEnd
+    const marksRef = useRef(props.marks)
+    marksRef.current = props.marks
+    const markApi = useRef<null | ((m: Props["marks"]) => void)>(null)
 
     useEffect(() => {
         const url = props.modelUrl
@@ -304,6 +324,26 @@ export default function SettHero3D(props: Props) {
         const grainCam = new THREE.Camera()
 
         const scene = new THREE.Scene()
+        // orbit mode: the live markings
+        const markGroup = new THREE.Group()
+        scene.add(markGroup)
+        const unitBox = new THREE.BoxGeometry(1, 1, 1)
+        const markMats = new Map<string, THREE.MeshBasicMaterial>()
+        function applyMarks(list: Props["marks"]) {
+            markGroup.clear()
+            for (const k of list || []) {
+                const op = k.opacity ?? 1
+                const key = k.color + op
+                if (!markMats.has(key)) markMats.set(key, new THREE.MeshBasicMaterial({ color: new THREE.Color(k.color), transparent: op < 1, opacity: op, depthWrite: op >= 1, toneMapped: false }))
+                const mesh = new THREE.Mesh(unitBox, markMats.get(key))
+                mesh.matrixAutoUpdate = false
+                mesh.matrix.fromArray(k.m)
+                mesh.renderOrder = 5
+                markGroup.add(mesh)
+            }
+        }
+        applyMarks(marksRef.current)
+        markApi.current = applyMarks
         const camera = new THREE.PerspectiveCamera(30, 1, 5, 40000)
         const hemi = new THREE.HemisphereLight(0xffffff, 0x000000, 1)
         const key = new THREE.DirectionalLight(0xffffff, 1)
@@ -557,20 +597,62 @@ export default function SettHero3D(props: Props) {
                             c.target.copy(kept.target)
                         }
                         if (props.viewKey) c.addEventListener("change", () => VIEWS.set(props.viewKey!, { pos: camera.position.clone(), target: c.target.clone() }))
-                        // a click (the pointer barely moved) picks a point in the scene
+                        // the point in the scene under the pointer
+                        const ray = new THREE.Raycaster()
+                        const hitAt = (e: PointerEvent) => {
+                            if (!root) return null
+                            const rect = canvas.getBoundingClientRect()
+                            ray.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), camera)
+                            const hit = ray.intersectObject(root, true).find((h: any) => h.object.visible)
+                            return hit ? { x: hit.point.x, y: hit.point.y, z: hit.point.z } : null
+                        }
+                        // a press on something draggable: a drag instead of a camera move (this
+                        // listener runs before the controls' own, and keeps the press from them)
                         let down: null | { x: number; y: number } = null
-                        canvas.addEventListener("pointerdown", (e) => (down = e.button === 0 ? { x: e.clientX, y: e.clientY } : null))
+                        let dragging = false
+                        canvas.addEventListener(
+                            "pointerdown",
+                            (e) => {
+                                down = e.button === 0 ? { x: e.clientX, y: e.clientY } : null
+                                if (!down || !canDragRef.current) return
+                                const p = hitAt(e)
+                                if (p && canDragRef.current(p)) {
+                                    dragging = true
+                                    canvas.setPointerCapture(e.pointerId)
+                                    e.stopImmediatePropagation()
+                                }
+                            },
+                            { capture: true }
+                        )
+                        // the pointer's moves: the drag, else hovering (once a frame)
+                        let lastMove: PointerEvent | null = null, queued = false
+                        canvas.addEventListener("pointermove", (e) => {
+                            lastMove = e
+                            if (queued) return
+                            queued = true
+                            requestAnimationFrame(() => {
+                                queued = false
+                                const ev = lastMove
+                                if (!ev) return
+                                if (dragging) dragMoveRef.current?.(hitAt(ev))
+                                else if (!ev.buttons && hoverRef.current) hoverRef.current(hitAt(ev))
+                            })
+                        })
+                        canvas.addEventListener("pointerleave", () => !dragging && hoverRef.current?.(null))
+                        // a click (the pointer barely moved) picks a point in the scene
                         canvas.addEventListener("pointerup", (e) => {
+                            if (dragging) {
+                                dragging = false
+                                down = null
+                                dragEndRef.current?.(hitAt(e))
+                                return
+                            }
                             if (!down || !pickRef.current || !root) return
                             const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y)
                             down = null
                             if (moved > 5) return
-                            const rect = canvas.getBoundingClientRect()
-                            const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
-                            const ray = new THREE.Raycaster()
-                            ray.setFromCamera(ndc, camera)
-                            const hit = ray.intersectObject(root, true).find((h: any) => h.object.visible)
-                            if (hit) pickRef.current({ x: hit.point.x, y: hit.point.y, z: hit.point.z })
+                            const p = hitAt(e)
+                            if (p) pickRef.current(p)
                         })
                         c.enableDamping = true
                         c.dampingFactor = 0.08
@@ -782,6 +864,9 @@ export default function SettHero3D(props: Props) {
             io.disconnect()
             window.removeEventListener("pointermove", onMove)
             if (controls) controls.dispose()
+            markApi.current = null
+            unitBox.dispose()
+            markMats.forEach((m) => m.dispose())
             // orbit mode: the old picture stays up until the next scene shows (no blank flash)
             if (props.orbit && host.isConnected && canvas.width) {
                 const snap = document.createElement("canvas")
@@ -805,6 +890,9 @@ export default function SettHero3D(props: Props) {
     }, [props.modelUrl])
 
     // mood, colours and framing apply live
+    useEffect(() => {
+        markApi.current?.(props.marks)
+    }, [props.marks])
     useEffect(() => {
         apiRef.current?.restyle()
     }, [vibeKey, live.flow, live.solar])
