@@ -699,3 +699,179 @@ export function slideDatacenter() {
     focus(g, new THREE.Box3(v(-w / 2 - 80, 0, front - 720), v(w / 2 + 1500, 760, front + 120)))
     return homeSett(g)
 }
+
+// ---------------------------------------------------------------- bouw
+// A new-build street going up: on the left a row of finished homes, on the right two homes
+// still in their shell (scaffolding, a site fence) whose Sett is already in the ground, as it
+// goes in with the roads and cables. A tower crane behind. The grid comes in thin (blue, the
+// light 1×10 A connection) from a street cabinet into each Sett; the Setts feed the homes.
+// Front at -z
+function concrete(w, h, d, x, y, z, m) {
+    const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m)
+    o.position.set(x, y, z)
+    o.castShadow = o.receiveShadow = true
+    return o
+}
+// a shell: floor slabs, the back and side walls, a front with its openings, no roof yet
+export function bouwCasco({ w = 840, d = 560, floors = 2, fh = 290 } = {}) {
+    const g = new THREE.Group()
+    g.name = "casco"
+    const M = named("concrete", "#CDD0D6"), edge = named("concreteEdge", "#B9BCC4")
+    const H = floors * fh
+    for (let f = 0; f <= floors; f++) g.add(concrete(w + 20, 18, d + 20, 0, f * fh + 9, 0, f === floors ? edge : M))
+    g.add(concrete(w, H, 22, 0, H / 2, d / 2 - 11, M)) // back
+    ;[-1, 1].forEach((s) => g.add(concrete(22, H, d, s * (w / 2 - 11), H / 2, 0, M))) // sides
+    g.add(concrete(18, H, d, 0, H / 2, 0, M)) // the party wall between the two homes
+    // the front: piers and lintels around the openings (a door and a window per home downstairs,
+    // two windows upstairs)
+    const zf = -d / 2 + 11
+    for (let f = 0; f < floors; f++) {
+        const y0 = f * fh + 18
+        g.add(concrete(w, 46, 22, 0, y0 + fh - 18 - 23, zf, M)) // lintel band
+        if (f === 0) g.add(concrete(w, 10, 22, 0, y0 + 5, zf, M))
+        else g.add(concrete(w, 80, 22, 0, y0 + 40, zf, M)) // parapet under the windows
+        ;[-w / 2 + 40, -w / 4 + 10, -40, 40, w / 4 - 10, w / 2 - 40].forEach((x, i) => g.add(concrete(i === 2 || i === 3 ? 60 : 80, fh - 18, 22, x, y0 + (fh - 18) / 2, zf, M)))
+    }
+    // scaffolding along the front: standards, ledgers and a deck at each floor
+    const pole = named("scaffold", "#5E636C"), plank = named("scaffoldDeck", "#D7C7A4")
+    const zs = -d / 2 - 70
+    for (let x = -w / 2 - 20; x <= w / 2 + 21; x += (w + 40) / 4) {
+        ;[zs - 50, zs + 40].forEach((z) => g.add(concrete(6, H + 120, 6, x, (H + 120) / 2, z, pole)))
+    }
+    for (let f = 1; f <= floors; f++) {
+        const y = f * fh + 4
+        g.add(concrete(w + 60, 6, 6, 0, y + 100, zs - 50, pole)) // the guard rail
+        g.add(concrete(w + 60, 5, 96, 0, y - 6, zs - 5, plank))
+    }
+    g.userData.front = -d / 2
+    return g
+}
+// a tower crane in the palette's amber: mast, jib, counter-jib with its weights, cab, hook
+export function towerCrane({ h = 1250, jib = 1750, counter = 600, cable = 360 } = {}) {
+    const g = new THREE.Group()
+    g.name = "crane"
+    const Y = named("crane", "#FFB92B"), dark = named("craneDark", "#3A3F4A")
+    const add = (w, hh, d, m, x, y, z) => g.add(concrete(w, hh, d, x, y, z, m))
+    const m = 70
+    // the mast: four chords and its bracing as rungs
+    ;[[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => add(8, h, 8, Y, (a * m) / 2, h / 2, (b * m) / 2))
+    for (let y = 60; y < h; y += 120) {
+        add(m, 5, 5, Y, 0, y, -m / 2)
+        add(m, 5, 5, Y, 0, y, m / 2)
+        add(5, 5, m, Y, -m / 2, y, 0)
+        add(5, 5, m, Y, m / 2, y, 0)
+    }
+    add(m + 60, 40, m + 60, dark, 0, 20, 0) // the foot
+    // the slewing part: cab, jib (toward -x), counter-jib with weights (toward +x), apex
+    add(90, 70, 80, dark, 30, h + 35, -70)
+    const jy = h + 80
+    add(jib, 26, 40, Y, -jib / 2, jy, 0)
+    for (let x = -jib + 60; x < 0; x += 120) add(4, 30, 40, Y, x, jy + 14, 0)
+    add(counter, 22, 50, Y, counter / 2, jy, 0)
+    add(180, 90, 70, dark, counter - 110, jy - 40, 0)
+    add(20, 220, 20, Y, 0, jy + 110, 0)
+    // the stays from the apex to the jib and the counter-jib
+    const stay = (x) => {
+        const len = Math.hypot(x, 210)
+        const s = concrete(4, len, 4, x / 2, jy + 220 - 105, 0, Y)
+        s.rotation.z = Math.atan2(x, 210)
+        g.add(s)
+    }
+    stay(-jib * 0.6)
+    stay(counter * 0.8)
+    // the trolley, its cable and a load of wall panels on the hook
+    const tx = -jib * 0.55
+    add(60, 20, 46, dark, tx, jy - 22, 0)
+    add(3, cable, 3, dark, tx, jy - 22 - cable / 2, 0)
+    add(140, 60, 100, named("concrete", "#CDD0D6"), tx, jy - 22 - cable - 30, 0)
+    g.userData.load = v(tx, jy - 22 - cable - 30, 0)
+    return g
+}
+// a site fence: panels on their blocks along x
+export function siteFence(len) {
+    const g = new THREE.Group()
+    g.name = "fence"
+    const frame = named("fence", "#B4B7BF"), foot = named("fenceFoot", "#8D9098")
+    const n = Math.round(len / 340)
+    for (let i = 0; i < n; i++) {
+        const x = -len / 2 + (i + 0.5) * (len / n)
+        g.add(concrete(len / n - 8, 4, 4, x, 196, 0, frame))
+        g.add(concrete(len / n - 8, 4, 4, x, 30, 0, frame))
+        ;[-1, 1].forEach((s) => g.add(concrete(4, 170, 4, x + (s * (len / n - 12)) / 2, 113, 0, frame)))
+        for (let k = 1; k < 8; k++) g.add(concrete(2, 164, 2, x - (len / n) / 2 + (k * (len / n)) / 8, 113, 0, frame))
+        g.add(concrete(56, 14, 22, x - (len / n) / 2 + 4, 7, 0, foot))
+    }
+    return g
+}
+// the grid's cabinet in the street (where the light connections start)
+export function streetCabinet() {
+    const g = new THREE.Group()
+    g.name = "gridCabinet"
+    g.add(concrete(110, 130, 46, 0, 65, 0, named("gridCabinet", "#7C8794")))
+    g.add(concrete(118, 8, 54, 0, 134, 0, named("gridCabinetTop", "#6A7480")))
+    return g
+}
+export function heroBouw() {
+    const g = new THREE.Group()
+    g.name = "hero-bouw"
+    const r = rng(23)
+    // Setts in the street's parking strip for the finished row, one already in the ground
+    // in front of the shell
+    const hubs = [-1180, -340, 720], hubZ = -420
+    hubs.forEach((x) => g.add(at(settBox(), x, 0, hubZ, Math.PI / 2)))
+    const holes = hubs.map((x) => binHole(x, hubZ, { rotated: true }))
+    g.add(slab({ w: 3800, d: 2500, x: 0, z: 350, depth: 8, bevel: 0, radius: 30, top: "#9FAE86", side: "#8C9A75", topName: "lawn", sideName: "lawn", holes, y: -1 }))
+    g.add(slab({ w: 3800, d: 230, x: 0, z: -40, depth: 6, bevel: 0, radius: 4, top: "#8F939B", side: "#80848C", topName: "yardPaving", sideName: "yardPaving", y: 1 }))
+    g.add(slab({ w: 3800, d: 560, x: 0, z: -470, depth: 6, bevel: 0, radius: 4, top: "#8F939B", side: "#80848C", topName: "yardPaving", sideName: "yardPaving", holes, y: 0.5 }))
+    // the building site: sand where the shell stands, the fence in front of it
+    g.add(slab({ w: 1500, d: 1300, x: 900, z: 640, depth: 4, bevel: 0, radius: 20, top: "#D8CBB0", side: "#C8BA9D", topName: "sand", sideName: "sand", y: 0.5 }))
+    const lineM = named("marking", "#E9ECEF")
+    ;[-1640, -760, 80, 1240].forEach((x) => {
+        const b = new THREE.Mesh(new THREE.BoxGeometry(7, 1, 500), lineM)
+        b.position.set(x, 4, -470)
+        b.receiveShadow = true
+        g.add(b)
+    })
+    const row = at(rowHouses({ n: 4, r }), -760, 0, 620)
+    g.add(row)
+    const doors = row.userData.doors.map((d) => d.clone().add(row.position))
+    const shell = at(bouwCasco({ w: 840, d: 560 }), 900, 0, 620)
+    g.add(shell)
+    const fence = at(siteFence(1380), 900, 0, 60)
+    g.add(fence)
+    const crane = at(towerCrane(), 1650, 0, 1250)
+    g.add(crane)
+    // a pallet of blocks and a stack of panels on the site
+    g.add(concrete(120, 70, 100, 520, 35, 220, named("concrete", "#CDD0D6")))
+    g.add(concrete(160, 30, 110, 1300, 15, 230, named("scaffoldDeck", "#D7C7A4")))
+    // cars: one charges at the first Sett, a van of the builders at the site
+    ;[[-1500, 0.02], [-660, -0.03]].forEach(([x, ry]) => g.add(at(car(), x, 0, -470, Math.PI / 2 + ry)))
+    const vn = van()
+    g.add(at(vn, 1320, 0, -470, Math.PI / 2))
+    ;[-1700, -300, 300].forEach((x, i) => {
+        const t = tree(r, 0.8)
+        t.name = "tree_" + i
+        at(t, x, 0, -40, t.rotation.y)
+        g.add(t)
+    })
+    // the grid: a cabinet on the pavement, a thin line along the street into each Sett
+    const cab = at(streetCabinet(), -1820, 0, -40)
+    g.add(cab)
+    const grid = () => Object.assign({ name: "energy_grid" }, LINE)
+    const gz = -170
+    g.add(energyLine([v(-1820, 8, -60), v(-1820, 8, gz), v(hubs[2] + 60, 8, gz)], C.energyGrid, grid()))
+    g.add(originDot(v(-1820, 10, -60), "energy_grid"))
+    hubs.forEach((x) => g.add(energyLine([v(x + 60, 8, gz), v(x + 60, 8, hubZ + 100)], C.energyGrid, grid())))
+    // the Setts feed the finished homes; the one at the site waits for its home
+    hubs.slice(0, 2).forEach((x, i) => {
+        const pair = doors.filter((d) => (i ? d.x > -760 : d.x <= -760))
+        pair.forEach((d) => {
+            const start = v(x - 40, 8, hubZ + 120)
+            g.add(energyLine([start, v(x - 40, 8, -110), v(d.x, 8, -110), v(d.x, 8, d.z - 30), v(d.x, 40, d.z - 6)], C.green, Object.assign({ name: "energy_flow" }, LINE)))
+        })
+        g.add(originDot(v(x - 40, 8, hubZ + 120), "energy_flow"))
+    })
+    // the street with its Setts, the row and the shell; the crane may crop
+    focus(g, new THREE.Box3(v(-1500, 0, -760), v(1500, 600, 900)))
+    return homeSett(g)
+}

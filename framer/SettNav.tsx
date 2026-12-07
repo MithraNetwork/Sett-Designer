@@ -48,6 +48,7 @@ const ITEMS: Item[] = [
     { label: "Bedrijven", link: "/bedrijven", dropdown: "" },
     { label: "Particulieren", link: "/particulieren", dropdown: "" },
     { label: "Gemeenten", link: "/gemeenten", dropdown: "" },
+    { label: "Bouw", link: "/bouw", dropdown: "" },
     { label: "Over ons", link: "/over", dropdown: "In de media | /in-de-media\nPartners | /partners\nQ&A | /qa" },
     { label: "Blog", link: "/blog", dropdown: "" },
     { label: "Contact", link: "/contact", dropdown: "" },

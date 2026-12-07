@@ -27,7 +27,7 @@ interface Props {
 }
 
 const COLUMNS: Column[] = [
-    { title: "Sett voor", links: "Particulieren | /particulieren\nBedrijven | /bedrijven\nGemeenten | /gemeenten\nWat is Sett? | /details\nBestel jouw Sett | /pre-order" },
+    { title: "Sett voor", links: "Particulieren | /particulieren\nBedrijven | /bedrijven\nGemeenten | /gemeenten\nBouw | /bouw\nWat is Sett? | /details\nBestel jouw Sett | /pre-order" },
     { title: "Over Sett", links: "Over ons | /over\nIn de media | /bnr\nPartners | /partners\nRoadmap | /roadmap\nBlog | /blog" },
     { title: "Hulp & contact", links: "Q&A | /qa\nContact | /contact\nPlan een afspraak | /contact#afspraak" },
     { title: "Juridisch", links: "Algemene voorwaarden | /voorwaarden\nPrivacyverklaring | /privacy\nCookie-instellingen | #cookies" },

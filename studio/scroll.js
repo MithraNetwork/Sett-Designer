@@ -42,6 +42,9 @@ export const SCROLL = {
     "grip-op-rekening": { grow: true, card: { zoom: 1.2, focus: [0, 0.02], dolly: 0.1 } },
     "voordeel-arbitrage": { grow: true, bob: 26, card: { zoom: 1.15, focus: [0, 0], dolly: 0.1 } },
     "voordeel-delen": { twist: 8, card: { zoom: 1.4, focus: [0, 0], dolly: 0.16 } },
+    // /bouw
+    "bouw-bouwplaats": { twist: 8, card: { zoom: 1.3, focus: [0, 0], dolly: 0.14 } },
+    "bouw-aansluiting": { twist: 8, card: { zoom: 1.35, focus: [0, -0.02], dolly: 0.14 } },
     // /gemeenten
     "gemeente-laadplein": { twist: 8, card: { zoom: 1.3, focus: [0, 0], dolly: 0.14 } },
     "gemeente-nieuwbouw": { twist: 8, card: { zoom: 1.3, focus: [0, 0], dolly: 0.14 } },
