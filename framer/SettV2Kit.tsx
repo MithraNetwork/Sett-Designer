@@ -9,7 +9,7 @@
 
 import * as React from "react"
 import { useEffect, useRef, useState } from "react"
-import { RenderTarget } from "framer"
+import { RenderTarget, useLocaleInfo } from "framer"
 import { SettFonts } from "./SettFonts.tsx"
 
 // the Sett palette: night navy and near-white, with amber (sun, daytime),
@@ -51,6 +51,21 @@ export const V = {
 // the value is one of those, so a card the plugin (or you) filled only partly
 // still gets its copy and colours.
 const FRAMER_BLUE = /^(#09f|#0099ff|rgba?\(0, ?153, ?255(, ?1)?\))$/i
+// the page's language, when it isn't the site's own (Framer's localization): its code ("en"),
+// or "" on the default (Dutch) version, so it also reads as yes/no. The homepage scene
+// (SettScene3D) asks for it as useL()
+export function useL(): string {
+    let info: any = null
+    try {
+        info = useLocaleInfo()
+    } catch {
+        info = null // no localization here (the studio, a test)
+    }
+    const a = info && info.activeLocale
+    if (!a || a.id === "default") return ""
+    return String(a.code || a.slug || a.name || "").slice(0, 2).toLowerCase()
+}
+
 export function unset(v: unknown) {
     return v === undefined || v === null || v === "" || (typeof v === "string" && FRAMER_BLUE.test(v.trim()))
 }
