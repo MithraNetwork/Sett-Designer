@@ -2936,7 +2936,7 @@ export default function SettScene3D(props: Props) {
             }}
         >
             <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap');
+        @import url(https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800);
         .s3d-hero{
           --sky-0:#ffffff; --sky-1:#f6f5f2; --sky-2:#eae6de; --sky-3:#dcd4c4;
           --glow-inner:rgba(255,248,222,0.98); --glow-mid:rgba(255,238,190,0.75);
