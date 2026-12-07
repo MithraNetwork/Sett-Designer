@@ -51,10 +51,12 @@ export const V = {
 // the value is one of those, so a card the plugin (or you) filled only partly
 // still gets its copy and colours.
 const FRAMER_BLUE = /^(#09f|#0099ff|rgba?\(0, ?153, ?255(, ?1)?\))$/i
-// the page's language, when it isn't the site's own (Framer's localization): its code ("en"),
-// or "" on the default (Dutch) version, so it also reads as yes/no. The homepage scene
-// (SettScene3D) asks for it as useL()
-export function useL(): string {
+// links in the page's language (Framer's localization): useL() hands back a function that
+// turns a site path into the same path in the visitor's language ("/pre-order" becomes
+// "/en/pre-order" on the English version); on the default (Dutch) version, and for anything
+// that isn't a path on this site (https:, tel:, #anchors), the link stays as it is.
+// The homepage scene (SettScene3D) uses it for its buttons: href={inLang(link)}
+export function useL(): (href: string) => string {
     let info: any = null
     try {
         info = useLocaleInfo()
@@ -62,8 +64,12 @@ export function useL(): string {
         info = null // no localization here (the studio, a test)
     }
     const a = info && info.activeLocale
-    if (!a || a.id === "default") return ""
-    return String(a.code || a.slug || a.name || "").slice(0, 2).toLowerCase()
+    const slug = a && a.id !== "default" ? String(a.slug || a.code || "").replace(/^\/+|\/+$/g, "") : ""
+    return (href: string) => {
+        if (!slug || typeof href !== "string" || !/^\/(?!\/)/.test(href)) return href
+        if (href === "/" + slug || href.startsWith("/" + slug + "/") || href.startsWith("/" + slug + "#")) return href
+        return href === "/" ? "/" + slug : "/" + slug + href
+    }
 }
 
 export function unset(v: unknown) {
