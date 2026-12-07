@@ -17,6 +17,8 @@ import { addPropertyControls, ControlType } from "framer"
 
 import * as THREE from "https://esm.sh/three@0.185.1"
 import { GLTFLoader } from "https://esm.sh/three@0.185.1/examples/jsm/loaders/GLTFLoader.js"
+// the studio's free camera (orbit); a plain import: Framer's code files can't load a URL lazily
+import { OrbitControls } from "https://esm.sh/three@0.185.1/examples/jsm/controls/OrbitControls.js"
 import { glTrack } from "./SettGL.tsx"
 
 THREE.Cache.enabled = true
@@ -584,7 +586,7 @@ export default function SettHero3D(props: Props) {
                 placeLights()
                 setReady(true)
                 if (props.orbit)
-                    import("https://esm.sh/three@0.185.1/examples/jsm/controls/OrbitControls.js").then(({ OrbitControls }: any) => {
+                    (() => {
                         if (cancelled) return
                         // start where the framing put the camera, then hand it over
                         camera.position.copy(target).addScaledVector(camDir(baseAz, baseEl), dist)
@@ -672,7 +674,7 @@ export default function SettHero3D(props: Props) {
                         controls = c
                         // the previous scene's picture can go once this one is drawn
                         requestAnimationFrame(() => requestAnimationFrame(() => host.querySelectorAll("[data-stale]").forEach((e) => e.remove())))
-                    })
+                    })()
             },
             undefined,
             (err: any) => console.error("SettHero3D: could not load the scene", err)
